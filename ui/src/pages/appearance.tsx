@@ -1,9 +1,9 @@
 import { createLayoutPreferences } from '../components/layoutPreferences';
 import { createSwitchRow } from '../components/switchRow';
-import { setChecked, setHidden } from '../dom';
-import { headphoneFinishes } from '../hardwareArt';
-import { post } from '../host';
-import type { LabelKey } from '../i18n';
+import { setChecked, setDisabled, setHidden, setText } from '../dom';
+import { hasImportedArtwork, headphoneFinishes } from '../hardwareArt';
+import { isPairside, post } from '../host';
+import { t, type LabelKey } from '../i18n';
 import type { Theme } from '../protocol';
 import { current, store } from '../state';
 import { getTheme, getUseAccent, setThemePrefs } from '../theme';
@@ -78,6 +78,9 @@ export function createAppearance(ctx: Ctx): Page {
   let headphoneGroup!: HTMLElement;
   let finishPicker!: HTMLSelectElement;
   let finishModel: string | undefined;
+  let artworkInfo: HTMLParagraphElement | undefined;
+  let importArtwork: HTMLButtonElement | undefined;
+  let clearArtwork: HTMLButtonElement | undefined;
   const layout = createLayoutPreferences(ctx);
   const theme = createThemePicker(() => ctx.update('windows'));
   const accent = createSwitchRow({
@@ -109,6 +112,20 @@ export function createAppearance(ctx: Ctx): Page {
         <h2 class="wp-group__title" l:text="appearance.window" />
         <div class="wp-list">{motion.row}{layout.order}{layout.size}</div>
       </section>
+      {isPairside && <section class="wp-group">
+        <h2 class="wp-group__title" l:text="artwork.title" />
+        <div class="wp-list">
+          <div class="wp-row wp-row--stack">
+            <p class="wp-row__desc" role="status" ref={artworkInfo} />
+            <div class="wp-artwork-actions">
+              <button type="button" class="wp-btn wp-btn--secondary" l:text="artwork.import" ref={importArtwork}
+                onclick={() => post({ type: 'importArtwork' })} />
+              <button type="button" class="wp-link" l:text="artwork.clear" ref={clearArtwork}
+                onclick={() => post({ type: 'clearArtwork' })} hidden />
+            </div>
+          </div>
+        </div>
+      </section>}
       <section class="wp-group" ref={headphoneGroup} hidden>
         <h2 class="wp-group__title">AirPods Max</h2>
         <div class="wp-list">
@@ -127,12 +144,21 @@ export function createAppearance(ctx: Ctx): Page {
   ) as HTMLDivElement;
   return {
     el, anchors: { order: layout.order, motion: motion.row, size: layout.size, finish: finishPicker },
+    enter: () => { if (isPairside) post({ type: 'readArtworkStatus' }); },
     sections: { windows: () => {
       theme.set(getTheme());
       setChecked(accent.input, getUseAccent());
       setChecked(motion.input, store.reduceMotion);
       layout.render();
       renderFinish();
+      if (artworkInfo && importArtwork && clearArtwork) {
+        const state = store.artworkStatus;
+        setText(artworkInfo, t(state?.busy ? 'artwork.loading' : state?.notice ? `artwork.${state.notice}` :
+          hasImportedArtwork ? 'artwork.active' : 'artwork.hint'));
+        setDisabled(importArtwork, !!state?.busy);
+        setDisabled(clearArtwork, !!state?.busy);
+        setHidden(clearArtwork, state?.notice === 'cleared' || (!hasImportedArtwork && state?.notice !== 'imported'));
+      }
     }, hero: renderFinish },
   };
   function renderFinish() {

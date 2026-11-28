@@ -67,7 +67,7 @@ On AirPods Pro 3, start a recording to see your heart rate as it changes. Adjust
 
 The private beta targets **Windows 11 on x64**. Windows 10 compatibility is pending verification and depends on the [supported .NET 10 Windows versions](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions).
 
-1. Download **Parity Setup** from the [current prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.5). The release includes a SHA-256 checksum. Setup is unsigned. Quit Parity from the tray before updating.
+1. Download **Parity Setup** from the [current prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.6). The release includes a SHA-256 checksum. Setup is unsigned. Quit Parity from the tray before updating.
 2. Select **Desktop and AirPods controls** for listening modes, EQ, and other earbud settings. This installs a background Bluetooth service and may briefly interrupt Bluetooth devices. Windows asks for administrator approval. Choose **Desktop only** to use the existing Windows Bluetooth setup.
 3. Restart Windows if Setup asks, then pair your AirPods in Windows and open **Parity** from Start.
 
@@ -94,7 +94,7 @@ To remove Parity, use **Installed apps** in Windows Settings. Parity requests ad
 
 **Can I use the microphone and keep listening in stereo?** On supported hardware, the Parity Bluetooth service can expose an AirPods microphone alongside stereo playback. The Microphone page lets you check what Parity sees and what Windows is using for calls.
 
-**Why do the AirPods look different in the download?** The package uses original 3D renders across the AirPods lineup. While Windows is identifying a pair, Parity shows representative artwork for its family. The Owner Preview can use additional local artwork and motion clips. [Local artwork and motion tools](docs/local-artwork.md)
+**Why do the AirPods look different in the download?** The package uses original 3D renders across the AirPods lineup. While Windows is identifying a pair, Parity shows representative artwork for its family. To use an existing artwork pack, open Settings → Appearance → Device artwork, import the ZIP, then quit Parity from the tray and reopen it. [Local artwork and motion tools](docs/local-artwork.md)
 
 ## Development and credits
 

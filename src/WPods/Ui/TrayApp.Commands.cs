@@ -46,6 +46,12 @@ internal sealed partial class TrayApp
         ulong id = Mac.TryParse(m.Id, out ulong address) ? address : 0;
         switch (m.Type)
         {
+            case "readArtworkStatus" when AppIdentity.IsPairside:
+                SendArtworkStatus();
+                break;
+            case "importArtwork" or "clearArtwork" when AppIdentity.IsPairside:
+                ChangeArtwork(m.Type == "importArtwork");
+                break;
 #if PAIRSIDE_LIVE
             case "readConnectionCheck" when m.Request > 0:
                 ReadConnectionCheck(m.Request, id);

@@ -1,4 +1,5 @@
 import { setHidden } from '../dom';
+import { setArtworkVideo } from '../hardwareArt';
 import { frameCase } from './caseFraming';
 import type { DeviceId } from '../protocol';
 
@@ -107,7 +108,7 @@ export const createWaitingMotion = () => {
   };
 
   const warm = (assets: WaitingMotionAssets) => {
-    if (intro.getAttribute('src') !== assets.intro || intro.error) intro.src = assets.intro;
+    setArtworkVideo(intro, assets.intro);
   };
 
   intro.addEventListener('ended', () => {
@@ -142,7 +143,7 @@ export const createWaitingMotion = () => {
       matchTime = assets.cue ?? null;
       if (assets.aligned) clearFraming = frameCase(intro, 'opening');
       warm(assets);
-      if (rotation.getAttribute('src') !== assets.loop || rotation.error) rotation.src = assets.loop;
+      setArtworkVideo(rotation, assets.loop);
       if (intro.currentTime !== 0) intro.currentTime = 0;
       if (rotation.currentTime !== 0) rotation.currentTime = 0;
       rotation.playbackRate = 1;

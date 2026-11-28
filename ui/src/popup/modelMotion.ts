@@ -1,8 +1,9 @@
 import { setHidden } from '../dom';
+import { popupArtwork, setArtworkVideo } from '../hardwareArt';
 import type { DeviceId } from '../protocol';
 
 export const createPopupMotion = () => {
-  const models = AIRPODS_LOCAL_POPUPS;
+  const models = popupArtwork;
   if (!models) return null;
 
   const el = document.createElement('div');
@@ -95,7 +96,7 @@ export const createPopupMotion = () => {
         }
         loaded = next;
         poster.src = next.poster;
-        video.src = next.video;
+        setArtworkVideo(video, next.video);
         video.currentTime = turnPosition;
       } else if (!sameDevice) {
         video.currentTime = 0;

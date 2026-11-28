@@ -209,6 +209,7 @@ export const store = {
   toast: null as ToastId | null,
   toastDevice: null as DeviceId | null,
   toastCode: null as string | null,
+  artworkStatus: null as Extract<HostToMain, { type: 'artworkStatus' }> | null,
   relabel: false,
 };
 
@@ -767,6 +768,10 @@ export const apply = (msg: HostToMain): void => {
     case 'restart':
       store.restartPending = msg.pending;
       mark('page');
+      break;
+    case 'artworkStatus':
+      store.artworkStatus = msg;
+      mark('windows');
       break;
     case 'prefs':
       if (msg.reduceMotion !== undefined) store.reduceMotion = msg.reduceMotion;

@@ -19,6 +19,16 @@ node preview/build.mjs --local-pro3-art
 
 The model importer can also use the catalog saved in `.build/pro3-reference/catalog.xml` if you omit `--catalog`. It downloads each model's assets and writes the processed media to the ignored `.build` folder. The local build and preview contain Apple artwork. Default builds use the fork's artwork. Confirm redistribution rights before publishing a build containing the Apple artwork.
 
+## Artwork packs
+
+Once you have prepared the local media, run this command from the repository root to export the existing artwork and motion clips into one ZIP.
+
+```powershell
+node tools/export-parity-artwork.mjs path/to/Artwork.zip
+```
+
+In Parity 0.19.6 or later, open Settings → Appearance → Device artwork and import the ZIP. Quit Parity from the tray and reopen it to switch the Overview and nearby popup to the imported artwork. You can switch back from the same settings section.
+
 ## Local motion gallery
 
 After building the opt-in app previews, run the commands below from the repository root with the same Apple ZIP and FFmpeg 9 or newer. The gallery serves only on loopback and includes the six source clips, the editable lid prototype, and both simulated app previews.

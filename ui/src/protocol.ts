@@ -466,6 +466,7 @@ export type AppleHeadphoneHistory = {
 
 export type HostToMain =
   | BatteryHistory
+  | { type: 'artworkStatus'; busy: boolean; notice: 'imported' | 'cleared' | 'failed' | null }
   | AppleHeadphoneHistory
   | ({ type: 'gestureBindings' } & GestureBindings)
   | PulseLive | PulseLibrary | PulseDetail | PulseWindow
@@ -526,6 +527,7 @@ export type HostToPopup =
 
 export type MainToHost =
   | { type: 'readPulseFeed' | 'rotatePulseFeed' }
+  | { type: 'readArtworkStatus' | 'importArtwork' | 'clearArtwork' }
   | { type: 'setPulseFeed'; value: boolean }
   | {type: 'watchBatteryHistory'; id?: DeviceId; name?: BatteryPart}
   | {type: 'setBatteryHistory'; id: DeviceId; value: boolean}

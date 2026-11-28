@@ -1,5 +1,17 @@
 import type { Art } from './protocol';
 
+const imported = window.parityArtwork;
+const localHardware = imported?.hardware ?? AIRPODS_LOCAL_ART;
+export const popupArtwork = imported?.popups ?? AIRPODS_LOCAL_POPUPS;
+export const hasImportedArtwork = !!imported;
+
+export function setArtworkVideo(video: HTMLVideoElement, source: string) {
+  if (video.getAttribute('src') === source && !video.error) return;
+  if (source.startsWith('https://art.pairside/')) video.crossOrigin = 'anonymous';
+  else video.removeAttribute('crossorigin');
+  video.src = source;
+}
+
 const lightningFinishes = [
   { id: 'silver', label: 'Silver', key: 'AirPods Max 1' },
   { id: 'space-gray', label: 'Space Gray', key: 'max:space-gray' },
@@ -20,7 +32,7 @@ const originalMaxFinishes = [...lightningFinishes, ...usbFinishes];
 
 export const headphoneFinishes = (model?: string) => {
   const finishes = model === 'AirPods Max 1' ? originalMaxFinishes : model === 'AirPods Max 2' ? usbFinishes : [];
-  return finishes.filter(finish => AIRPODS_LOCAL_ART && Object.hasOwn(AIRPODS_LOCAL_ART, finish.key));
+  return finishes.filter(finish => localHardware && Object.hasOwn(localHardware, finish.key));
 };
 
 export const finishArtworkKey = (model: string, finish?: string): string =>
@@ -28,7 +40,7 @@ export const finishArtworkKey = (model: string, finish?: string): string =>
 
 export const hardwareArt = (model?: string, bundledOnly = false, finish?: string): HardwareArtwork | null => {
   const key = model && finishArtworkKey(model, finish);
-  if (key && !bundledOnly && AIRPODS_LOCAL_ART && Object.hasOwn(AIRPODS_LOCAL_ART, key)) return AIRPODS_LOCAL_ART[key];
+  if (key && !bundledOnly && localHardware && Object.hasOwn(localHardware, key)) return localHardware[key];
   if (model === 'AirPods Pro 3' && !bundledOnly && PRO3_HOME_ART) return PRO3_HOME_ART;
   return model && Object.hasOwn(AIRPODS_MODEL_ART, model) ? AIRPODS_MODEL_ART[model] : null;
 };
@@ -58,7 +70,11 @@ export function deviceArtwork(device: { model?: string; artModel?: string; art: 
   return AIRPODS_MODEL_ART[representative];
 }
 
-export const overviewMotion = (key: string) => ({
-  waiting: AIRPODS_WAITING_MOTION && Object.hasOwn(AIRPODS_WAITING_MOTION, key) ? AIRPODS_WAITING_MOTION[key] : null,
-  success: AIRPODS_CONNECT_MOTION && Object.hasOwn(AIRPODS_CONNECT_MOTION, key) ? AIRPODS_CONNECT_MOTION[key] : null,
-});
+export const overviewMotion = (key: string) => {
+  const waiting = imported?.waiting ?? AIRPODS_WAITING_MOTION;
+  const connections = imported?.connections ?? AIRPODS_CONNECT_MOTION;
+  return {
+    waiting: waiting && Object.hasOwn(waiting, key) ? waiting[key] : null,
+    success: connections && Object.hasOwn(connections, key) ? connections[key] : null,
+  };
+};

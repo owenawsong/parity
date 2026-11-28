@@ -224,3 +224,10 @@ html[data-presentation='tray'] .wp-destinations + .wp-body { padding-top: 4px; }
 }
 .wp-pair-instructions { width: min(100%, 365px); }
 .wp-pair-instructions .wp-seg { margin-block-end: 17px; }
+
+.wp-artwork-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}

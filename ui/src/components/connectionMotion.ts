@@ -1,4 +1,5 @@
 import { setHidden } from '../dom';
+import { setArtworkVideo } from '../hardwareArt';
 import { frameCase } from './caseFraming';
 import type { DeviceId } from '../protocol';
 
@@ -21,7 +22,7 @@ export const createConnectionMotion = () => {
   let active: { device: DeviceId; stop: () => void } | null = null;
 
   const warm = (source: string): void => {
-    if (el.getAttribute('src') !== source || el.error) el.src = source;
+    setArtworkVideo(el, source);
   };
   const reset = (): void => active?.stop();
 

@@ -12,6 +12,16 @@ namespace WPods.Ui;
 internal sealed class WebPane : IDisposable
 {
     private static string HostName => AppIdentity.IsPairside ? "app.pairside" : "app.wpods";
+    internal static ArtworkPack LocalArtwork { get; } = new(Path.Combine(AppIdentity.Profile, "Artwork"));
+    private static readonly Lazy<ArtworkPack.Active?> LoadedArtwork = new(() =>
+    {
+        try { return LocalArtwork.Load(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or JsonException)
+        {
+            Log.Warn("ui", "Could not load imported artwork.");
+            return null;
+        }
+    });
 
     private readonly Action<WebPane, PageMessage> _onMessage;
     private readonly Action<WebPane, CoreWebView2ProcessFailedKind> _onFailed;
@@ -70,6 +80,13 @@ internal sealed class WebPane : IDisposable
         settings.AreHostObjectsAllowed = false;
         settings.IsNonClientRegionSupportEnabled = false;
         core.SetVirtualHostNameToFolderMapping(HostName, Path.Combine(AppContext.BaseDirectory, "web"), CoreWebView2HostResourceAccessKind.Deny);
+        core.NavigationStarting += static (_, e) => e.Cancel = !IsAppOrigin(e.Uri);
+        if (AppIdentity.IsPairside && page is ("index.html" or "popup.html") && LoadedArtwork.Value is { } artwork)
+        {
+            core.SetVirtualHostNameToFolderMapping(ArtworkPack.Host, artwork.Folder, CoreWebView2HostResourceAccessKind.Allow);
+            await core.AddScriptToExecuteOnDocumentCreatedAsync(artwork.Script);
+            if (_disposed) return;
+        }
         core.NewWindowRequested += static (_, e) => e.Handled = true;
         core.WebMessageReceived += OnWebMessage;
         core.ProcessFailed += (_, e) =>
@@ -180,6 +197,7 @@ internal sealed class WebPane : IDisposable
 
     private void OnWebMessage(object? sender, CoreWebView2WebMessageReceivedEventArgs e)
     {
+        if (!IsAppOrigin(e.Source)) return;
         PageMessage? message;
         try
         {
@@ -200,4 +218,8 @@ internal sealed class WebPane : IDisposable
         }
         _onMessage(this, message);
     }
+
+    private static bool IsAppOrigin(string source) =>
+        Uri.TryCreate(source, UriKind.Absolute, out var uri) &&
+        uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.IdnHost == HostName;
 }

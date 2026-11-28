@@ -19,3 +19,12 @@ declare const AIRPODS_WAITING_MOTION: Record<string, WaitingMotionAssets> | null
 type PopupScene = { video: string; poster: string };
 type PopupModelArt = { layout: 'split' | 'single'; standard: PopupScene; charging?: PopupScene };
 declare const AIRPODS_LOCAL_POPUPS: Record<string, PopupModelArt> | null;
+interface Window {
+  parityArtwork?: {
+    version: 1;
+    hardware: Record<string, HardwareArtwork>;
+    waiting: Record<string, WaitingMotionAssets>;
+    connections: Record<string, string>;
+    popups: Record<string, PopupModelArt>;
+  };
+}
