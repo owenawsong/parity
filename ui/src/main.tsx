@@ -82,14 +82,25 @@ let batteryParent: 'home' | 'windows' = 'home';
 let enhancementParent: PageName = 'home';
 let advancedParent: 'home' | 'windows' = 'windows';
 const scrollPositions = new Map<PageName, number>();
-const appPages = new Set<PageName>(['windows', 'appearance', 'language', 'pair', 'legal']);
+const appPages = new Set<PageName>(['windows', 'appearance', 'language', 'pair', 'legal', ...(isPairside ? ['advanced', 'mixer'] as const : [])]);
+type ReturnPoint = { from: PageName; to: PageName; focus: HTMLElement | null; scroll: number };
+const returnTrail: ReturnPoint[] = [];
+let pendingOrigin: ReturnPoint | null = null;
+let returning: ReturnPoint | null = null;
+let pairingStarted: Set<string> | null = null;
+const returnPoint = () => returnTrail.at(-1)?.to === shown ? returnTrail.at(-1) ?? null : null;
 
 const schedule = createFrame(() => {
   render();
 });
 const ctx: Ctx = {
+  beginPairing() {
+    pairingStarted = new Set(store.devices.map(device => device.id));
+  },
   go: (page, anchor) => {
-    if (anchor) pendingSearch = { page, anchor };
+    pendingSearch = anchor ? { page, anchor } : null;
+    pendingOrigin = null;
+    returning = null;
     if (page === shown) {
       requested = page;
       fromNavigation = false;
@@ -101,6 +112,10 @@ const ctx: Ctx = {
     if (page === 'micSetup') micSetupParent = shown ?? 'home';
     if (page === 'battery') batteryParent = shown === 'windows' ? 'windows' : 'home';
     if (page === 'advanced') advancedParent = shown === 'home' ? 'home' : 'windows';
+    if (isPairside && shown && !fromNavigation) {
+      pendingOrigin = { from: shown, to: page, scroll: body.scrollTop,
+        focus: document.activeElement instanceof HTMLElement ? document.activeElement : null };
+    }
     requested = page;
     navDir = 1;
     if (page !== 'home' && document.documentElement.dataset.presentation === 'tray') {
@@ -114,13 +129,18 @@ const ctx: Ctx = {
   },
 };
 const parentOf = (page: PageName): PageName | null =>
-  page === 'micSetup' ? micSetupParent : page === 'battery' ? batteryParent :
-  page === 'enhancement' ? enhancementParent : page === 'advanced' ? advancedParent : ROUTES[page].parent;
+  (page === shown ? returnPoint()?.from : null) ?? (page === 'micSetup' ? micSetupParent : page === 'battery' ? batteryParent :
+  page === 'enhancement' ? enhancementParent : page === 'advanced' ? advancedParent : ROUTES[page].parent);
 const back = (): void => {
-  if (!shown) {
+  if (!shown || returning) {
     return;
   }
-  requested = parentOf(shown) ?? 'home';
+  pendingSearch = pendingOrigin = null;
+  fromNavigation = false;
+  returning = returnPoint();
+  if (returning) returnTrail.pop();
+  const parent = returning?.from ?? parentOf(shown);
+  requested = parent === 'empty' || !parent ? 'home' : parent;
   navDir = -1;
   ctx.update('page');
 };
@@ -163,12 +183,10 @@ let fromNavigation = false;
 let pendingSearch: SearchTarget | null = null;
 let searchButton!: HTMLButtonElement;
 const finder = createSettingsSearch(target => {
-  pendingSearch = target;
-  ctx.go(target.page);
-  if (target.page === 'micSetup') micSetupParent = 'home';
+  ctx.go(target.page, target.anchor);
 });
 const openSearch = () => {
-  if (isWorkspace() && document.documentElement.dataset.presentation !== 'tray') finder.open();
+  if (canSearch()) finder.open();
 };
 const destinationButtons = destinations.map(({ page, label, icon }) => {
   let plate!: HTMLSpanElement;
@@ -180,6 +198,7 @@ const destinationButtons = destinations.map(({ page, label, icon }) => {
         requested = page;
         fromNavigation = false;
         pendingSearch = null;
+        pendingOrigin = returning = null;
         navDir = 0;
         ctx.update('page');
         return;
@@ -202,6 +221,8 @@ const navigation = (
 ) as HTMLElement;
 const isWorkspace = (): boolean => isPairside && (OWNER_PREVIEW || !!current() || !!shown && appPages.has(shown)) && !store.firstRun &&
   !store.restartPending && !store.adapterUnsupported;
+const canSearch = (): boolean => (isWorkspace() || isPairside && shown === 'empty') &&
+  document.documentElement.dataset.presentation !== 'tray';
 const destinationOf = (page: PageName | null): Destination => {
   switch (page) {
     case 'battery': return batteryParent;
@@ -223,8 +244,8 @@ quietMotion.addEventListener('change', () => { if (quietMotion.matches) navAnima
 const renderNavigation = (): void => {
   const device = current();
   setHidden(navigation, !isWorkspace() || !shown);
-  setHidden(searchButton, Boolean(navigation.hidden));
-  if (navigation.hidden && finder.dialog.open) finder.dialog.close();
+  setHidden(searchButton, !canSearch());
+  if (!canSearch() && finder.dialog.open) finder.dialog.close();
   searchButton.title = t('search.title') + ' (Ctrl+K)';
   if (navigation.hidden) {
     navAnimation?.cancel();
@@ -394,7 +415,7 @@ const renderTitle = (): void => {
   setHidden(backBtn, isPairside || !key || primary);
   setHidden(pageTitle, isPairside || !key || primary);
   setHidden(appTitle, !isPairside && !!key && !primary);
-  setHidden(contentBack, !key || primary);
+  setHidden(contentBack, !key || (primary && !returnPoint()));
   setHidden(compactBtn, !isPairside || shown !== 'home');
   compactBtn.title = t('window.quickControls');
   expandBtn.title = t('window.fullView');
@@ -402,9 +423,11 @@ const renderTitle = (): void => {
     setText(pageTitle, t(key));
     setText(detailHeading, t(key));
     const parent = parentOf(shown!);
-    const parentTitle = parent && ROUTES[parent].title;
+    const parentTitle = parent === 'home' ? 'nav.overview' : parent === 'empty' ? 'pair.welcome' : parent && ROUTES[parent].title;
     setText(backLabel, t(parentTitle || 'common.back'));
-    contentBack.title = t('common.back');
+    const backTitle = parentTitle ? t('navigation.backTo', { page: t(parentTitle) }) : t('common.back');
+    contentBack.title = backTitle;
+    setAttr(contentBack, 'aria-label', backTitle);
   }
 };
 
@@ -429,6 +452,16 @@ const observeCompact = (): void => {
 };
 
 const renderPage = (): void => {
+  const pairingPage = shown === 'empty' || shown === 'pair';
+  if (isPairside && pairingPage && !navDir && !store.restartPending && !store.adapterUnsupported && !store.firstRun) {
+    const known = shown === 'empty' ? new Set<string>() : pairingStarted;
+    const additions = known ? store.devices.filter(device => !known.has(device.id)) : [];
+    if (additions.length === 1) {
+      store.newPair = store.selected = additions[0].id;
+      requested = 'home';
+      returnTrail.length = 0;
+    }
+  }
   // An adapter WPods can't use leaves only its own page, the language page and the legal page.
   const top: PageName =
     requested === 'legal'
@@ -455,11 +488,21 @@ const renderPage = (): void => {
   if (top === shown) {
     fromNavigation = false;
     navDir = 0;
+    pendingOrigin = returning = null;
     return;
   }
   const left = shown;
+  const origin = pendingOrigin;
+  const restore = returning;
+  pendingOrigin = returning = null;
+  if (fromNavigation || (!navDir && left)) returnTrail.length = 0;
+  if (origin && origin.from === left && origin.to === top) {
+    returnTrail.push(origin);
+    if (returnTrail.length > 16) returnTrail.shift();
+  }
   // Not only Back leaves a page: it is also replaced when the app state changes (no devices, restart needed).
   if (left) {
+    if (pairingPage) pairingStarted = null;
     scrollPositions.set(left, body.scrollTop);
     built.get(left)?.page.leave?.();
   }
@@ -494,14 +537,23 @@ const renderPage = (): void => {
   }
   if (fromNavigation) {
     body.scrollTop = scrollPositions.get(top) ?? 0;
+  } else if (pairingPage && top === 'home' && store.newPair) {
+    body.focus({ preventScroll: true });
   } else if (navDir > 0 && ROUTES[top].title) {
     (detail ? detailHeading : backBtn).focus({ preventScroll: true });
   } else if (navDir < 0 && left) {
-    body.scrollTop = scrollPositions.get(top) ?? 0;
-    const trigger = b.page.returnFocus?.(left);
+    const savedFocus = restore?.focus ?? null;
+    const preferred = b.page.returnFocus?.(left, savedFocus);
+    body.scrollTop = (restore && (restore.from === top || restore.from === 'empty' && top === 'home')
+      ? restore.scroll : scrollPositions.get(top)) ?? 0;
+    const closedDisclosure = savedFocus?.closest('details:not([open])');
+    const trigger = savedFocus?.isConnected && savedFocus.checkVisibility() && !savedFocus.closest('[inert]') &&
+      (!closedDisclosure || closedDisclosure.firstElementChild?.contains(savedFocus)) &&
+      !savedFocus.matches(':disabled') && (body.contains(savedFocus) || savedFocus === searchButton)
+      ? savedFocus : preferred;
     const navButton = destinationButtons.find(({ page, button }) => page === left && !button.hidden)?.button ??
       destinationButtons.find(({ page }) => page === destinationOf(top))?.button;
-    (trigger?.checkVisibility() ? trigger : navButton)?.focus({ preventScroll: true });
+    (trigger?.checkVisibility() ? trigger : isWorkspace() ? navButton : body)?.focus({ preventScroll: true });
   }
   fromNavigation = false;
   navDir = 0;
@@ -587,8 +639,10 @@ const render = (): void => {
             requestAnimationFrame(() => requestAnimationFrame(() => section.classList.remove('wp-jump-open')));
           }
         }
-        if (target.tabIndex < 0) target.tabIndex = -1;
-        target.focus({ preventScroll: true });
+        const summary = target instanceof HTMLDetailsElement ? target.firstElementChild : null;
+        const focusTarget = summary instanceof HTMLElement && summary.localName === 'summary' ? summary : target;
+        if (focusTarget.tabIndex < 0) focusTarget.tabIndex = -1;
+        focusTarget.focus({ preventScroll: true });
         target.scrollIntoView({ block: 'nearest', behavior: quietMotion.matches ? 'instant' : 'smooth' });
         if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
           target.animate([{ outline: '2px solid var(--accent-text)', outlineOffset: '2px' },
@@ -643,13 +697,14 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && e.target instanceof Element &&
       (e.target instanceof HTMLOptionElement ||
         (CSS.supports('selector(:open)') && e.target.closest('select')?.matches(':open')))) return;
-  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.defaultPrevented && isWorkspace() &&
-      document.documentElement.dataset.presentation !== 'tray') {
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.defaultPrevented && canSearch()) {
     e.preventDefault();
     openSearch();
     return;
   }
-  if (e.key === 'Escape' && !e.defaultPrevented && shown && ROUTES[shown].parent) {
+  const canGoBack = shown && (isPairside ? !contentBack.hidden || !!returnPoint() : !!ROUTES[shown].parent);
+  if ((e.key === 'Escape' || (e.altKey && e.key === 'ArrowLeft')) && !e.defaultPrevented && canGoBack) {
+    e.preventDefault();
     back();
   } else if (e.key === 'Escape' && !e.defaultPrevented &&
       document.documentElement.dataset.presentation === 'tray') {

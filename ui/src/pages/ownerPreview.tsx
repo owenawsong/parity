@@ -163,7 +163,7 @@ export const createOwnerPreview = (): Page => {
     const hasSequence = sequence && !bundled.checked && waiting && (headphones || success);
     const step = phase === 'settled' ? 'connected' : phase === 'connecting' ? 'connecting' : 'nearby';
     const animate = hasSequence && headphones
-      ? heroMotion.prepare(step, step, overview, stage, heading, motionActions, null, batteryView.el) : undefined;
+      ? heroMotion.prepare(selected, step, overview, stage, heading, motionActions, null, batteryView.el) : undefined;
     setHidden(overview, !overviewVisible);
     setHidden(popupFrame, overviewVisible);
     setHidden(unavailable, !sequence || !!hasSequence);

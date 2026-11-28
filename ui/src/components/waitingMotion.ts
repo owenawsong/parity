@@ -25,6 +25,7 @@ export const createWaitingMotion = () => {
   const context = surface.getContext('2d');
   const turn = context ? surface : rotation;
   let frame: number | undefined;
+  let firstFrame: { video: HTMLVideoElement; id: number } | undefined;
   let paintedTime = 0;
   const paint = (mediaTime = rotation.currentTime) => {
     if (!context || rotation.seeking || rotation.readyState < HTMLMediaElement.HAVE_CURRENT_DATA || !rotation.videoWidth) return false;
@@ -57,6 +58,8 @@ export const createWaitingMotion = () => {
   const reset = () => {
     if (!device && !visible && frame === undefined && !exit) return;
     version++;
+    if (firstFrame) firstFrame.video.cancelVideoFrameCallback(firstFrame.id);
+    firstFrame = undefined;
     if (frame !== undefined) rotation.cancelVideoFrameCallback(frame);
     frame = undefined;
     paintedTime = 0;
@@ -78,28 +81,33 @@ export const createWaitingMotion = () => {
 
   const display = (video: HTMLVideoElement) => {
     const request = version;
-    void video.play().then(() => {
-      const present = () => {
-        if (request !== version || holding) return;
-        if (video === rotation && context) {
-          if (!paint()) {
-            frame = rotation.requestVideoFrameCallback(present);
-            return;
-          }
-          frame = rotation.requestVideoFrameCallback(painted);
-        }
-        if (visible && visible !== video) {
-          visible.pause();
-          setHidden(visible === rotation ? turn : visible, true);
-        }
-        visible = video;
-        const shown = video === rotation ? turn : video;
-        setHidden(shown, false);
-      };
-      present();
-    }, () => {
-      // Leave the poster or the last decoded frame in place.
+    const present: VideoFrameRequestCallback = (_, { mediaTime }) => {
+      firstFrame = undefined;
+      if (request !== version || holding) return;
+      if (video.seeking || (video === rotation && context && !paint(mediaTime))) {
+        firstFrame = { video, id: video.requestVideoFrameCallback(present) };
+        return;
+      }
+      if (video === rotation && context) frame = rotation.requestVideoFrameCallback(painted);
+      if (visible && visible !== video) {
+        visible.pause();
+        setHidden(visible === rotation ? turn : visible, true);
+      }
+      visible = video;
+      setHidden(video === rotation ? turn : video, false);
+    };
+    // play() can settle before the decoder submits a frame. Keep the poster
+    // or previous clip visible until the next clip has actually produced one.
+    firstFrame = { video, id: video.requestVideoFrameCallback(present) };
+    void video.play().catch(() => {
+      if (request !== version || firstFrame?.video !== video) return;
+      video.cancelVideoFrameCallback(firstFrame.id);
+      firstFrame = undefined;
     });
+  };
+
+  const warm = (assets: WaitingMotionAssets) => {
+    if (intro.getAttribute('src') !== assets.intro || intro.error) intro.src = assets.intro;
   };
 
   intro.addEventListener('ended', () => {
@@ -112,6 +120,7 @@ export const createWaitingMotion = () => {
     intro,
     rotation: turn,
     reset,
+    warm,
     show(id: DeviceId, assets: WaitingMotionAssets, loop: boolean): void {
       if (device === id && assets === loaded) {
         if (loop !== keepTurning && !holding) {
@@ -132,10 +141,10 @@ export const createWaitingMotion = () => {
       loaded = assets;
       matchTime = assets.cue ?? null;
       if (assets.aligned) clearFraming = frameCase(intro, 'opening');
-      if (intro.getAttribute('src') !== assets.intro || intro.error) intro.src = assets.intro;
+      warm(assets);
       if (rotation.getAttribute('src') !== assets.loop || rotation.error) rotation.src = assets.loop;
-      intro.currentTime = 0;
-      rotation.currentTime = 0;
+      if (intro.currentTime !== 0) intro.currentTime = 0;
+      if (rotation.currentTime !== 0) rotation.currentTime = 0;
       rotation.playbackRate = 1;
       display(intro);
     },

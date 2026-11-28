@@ -128,6 +128,7 @@ export type Device = {
   stereoMicSupported?: boolean;
   caps: Capability[];
   conn: Conn;
+  connectCancelable?: boolean;
   caseOpen?: boolean | null;
   hasKeys: boolean;
   batteries: Batteries | null;
@@ -482,7 +483,7 @@ export type HostToMain =
   | { type: 'spotifyLevels'; id: DeviceId; left: number; right: number }
   | { type: 'spotifyPose'; id: DeviceId; yaw: number; pitch: number }
   | { type: 'spotifyOutput'; source: SpatialSource; id: DeviceId; name: string | null; onPair?: boolean }
-  | { type: 'spotifySpatial'; source: SpatialSource; startingMode?: SpotifyMode; resumeMode?: SpotifyMode; resumeReason?: 'callPaused' | 'reconnectingAudio'; speakerAngle?: 20 | 30 | 55; level?: SpatialLevel; apps?: { key: SpatialSource; name: string }[]; paths?: { key?: SpatialSource; app: string; output: string; path: 'spatial' | 'direct' | 'other' }[]; id: DeviceId | null; mode: SpotifyMode; status: SpotifySpatialStatus; routed?: boolean; pcEqEnabled?: boolean; pcEqPlaying?: boolean; profileId?: DeviceId; rememberedSources?: SpatialSource[]; savedMode?: SpotifyMode; savedEqualizer?: boolean }
+  | { type: 'spotifySpatial'; source: SpatialSource; startingMode?: SpotifyMode; resumeMode?: SpotifyMode; resumeReason?: 'callPaused' | 'reconnectingAudio'; speakerAngle?: 20 | 30 | 55; level?: SpatialLevel; apps?: { key: SpatialSource; name: string }[]; paths?: { key?: SpatialSource; app: string; output: string; path: 'spatial' | 'direct' | 'other' }[]; id: DeviceId | null; mode: SpotifyMode; status: SpotifySpatialStatus; routed?: boolean; pcEqEnabled?: boolean; pcEqPlaying?: boolean; profileId?: DeviceId; rememberedSources?: SpatialSource[]; savedMode?: SpotifyMode; savedEqualizer?: boolean; followEnabled?: boolean; followAvailable?: boolean; followState?: 'active' | 'waiting' | 'ambiguous' | 'otherOutput' | 'manual' | 'manualMix' | 'call' | 'unsaved' | 'unavailable' }
   | { type: 'windowsSpatial'; id: DeviceId; request: number; provider: 'off' | 'sonic' | 'dolbyHeadphones' | 'dolbyTheater' | 'dtsHeadphones' | 'other' | 'unsupported' | 'unknown' | null }
   | { type: 'spatialPose'; id: DeviceId; request: number; status: HeadMotionStatus; yaw: number; pitch: number; roll?: number }
   | ({ type: 'headMotion' } & HeadMotion)
@@ -593,11 +594,13 @@ export type MainToHost =
   | { type: 'setSpatialPlayer'; name: SpatialSource; id?: DeviceId }
   | { type: 'rememberAppSound'; name: SpatialSource; id: DeviceId; value: boolean }
   | { type: 'recallAppSound'; name: SpatialSource; id: DeviceId }
+  | { type: 'setPlaybackFollow' | 'holdPlaybackFollow'; id: DeviceId; value: boolean }
   | { type: 'readConnectionCheck'; request: number; id: DeviceId | null }
   | { type: 'setSpeakerAngle'; value: 20 | 30 | 55 }
   | { type: 'setSpatialLevel'; name: SpatialLevel }
   | { type: 'testSpatialSpeakers'; id: DeviceId }
   | { type: 'spotifySpatialMode'; id: DeviceId; name: SpotifyMode }
+  | { type: 'cancelPlaybackRecovery'; id: DeviceId }
   | { type: 'readPcEq'; id: DeviceId }
   | { type: 'returnToDirectPlayback'; id: DeviceId }
   | { type: 'setPcEqEnabled' | 'comparePcEq'; id: DeviceId; value: boolean }

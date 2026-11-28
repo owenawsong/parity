@@ -65,6 +65,7 @@ export function createPcEqualizer(changeSource: () => void) {
   let toggle!: HTMLButtonElement;
   let compare!: HTMLButtonElement;
   let direct!: HTMLButtonElement;
+  let routingLink!: HTMLButtonElement;
   let saveForm!: HTMLFormElement;
   let name!: HTMLInputElement;
   let saveButton!: HTMLButtonElement;
@@ -205,7 +206,7 @@ export function createPcEqualizer(changeSource: () => void) {
         </form>
       </div>
       <p class="wp-pceq-note" role="status" ref={info} />
-      <button type="button" class="wp-link wp-pceq-direct" l:text="pcEq.changeSource" onclick={changeSource} />
+      <button type="button" class="wp-link wp-pceq-direct" l:text="pcEq.changeSource" ref={routingLink} onclick={changeSource} />
       <button type="button" class="wp-link wp-pceq-direct" ref={direct} l:text="pcEq.direct" hidden onclick={() => {
         if (id) post({ type: 'returnToDirectPlayback', id });
       }} />
@@ -374,7 +375,7 @@ export function createPcEqualizer(changeSource: () => void) {
   }
 
   return {
-    el: panel, render,
+    el: panel, render, routingLink,
     enter() { active = true; render(); },
     leave() { active = false; suspendEditor(); el.open = false; },
   };

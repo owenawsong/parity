@@ -30,6 +30,7 @@ internal sealed partial class TrayApp
         if (enabled && (_connections.Session is not { State.Status: SessionStatus.Ready } session ||
             session.Address != address)) return;
         if (!enabled && _pcEqAddress != address) return;
+        HoldPlaybackFollow(address);
 
         if (enabled)
         {
@@ -63,7 +64,10 @@ internal sealed partial class TrayApp
     {
         if (_spotify is not null && _spotifySession?.Address == address &&
             _spotifyMode == "stereo" && _pcEqAddress != address)
+        {
+            HoldPlaybackFollow(address);
             SetSpotifyMode(address, "stereo");
+        }
     }
 
     private void ClearPcEqMode()

@@ -39,12 +39,14 @@ export const createConnectionMotion = () => {
       const listeners = new AbortController();
       const options = { once: true, signal: listeners.signal };
       let fade: Animation | undefined;
+      let frame: number | undefined;
       let timeout: number;
       const stop = (): void => {
         active = null;
         clearFraming?.();
         listeners.abort();
         clearTimeout(timeout);
+        if (frame !== undefined) el.cancelVideoFrameCallback(frame);
         fade?.cancel();
         el.pause();
         setHidden(el, true);
@@ -70,15 +72,27 @@ export const createConnectionMotion = () => {
           return;
         }
         if (listeners.signal.aborted) return;
-        clearTimeout(timeout);
-        timeout = window.setTimeout(finish, (Number.isFinite(el.duration) ? el.duration * 1000 : 1800) + 650);
-        setHidden(el, false);
-        if (!matched) {
-          fade = el.animate([{ opacity: 0 }, { opacity: 1 }], {
-            duration: 115, easing: 'ease-out',
-          });
-        }
-        reveal.onStart(matched);
+        const present: VideoFrameRequestCallback = () => {
+          if (listeners.signal.aborted) return;
+          clearTimeout(timeout);
+          timeout = window.setTimeout(finish, (Number.isFinite(el.duration) ? el.duration * 1000 : 1800) + 650);
+          setHidden(el, false);
+          if (!matched) {
+            fade = el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 115, easing: 'ease-out' });
+          }
+          reveal.onStart(matched);
+          // The aligned lift finishes with transparent frames. Let the live
+          // layout begin its crossfade while the last pose is still visible.
+          if (reveal.aligned && Number.isFinite(el.duration)) {
+            const finishAt = el.duration - .16;
+            const tail: VideoFrameRequestCallback = (_, { mediaTime }) => {
+              if (mediaTime >= finishAt) finish();
+              else frame = el.requestVideoFrameCallback(tail);
+            };
+            frame = el.requestVideoFrameCallback(tail);
+          }
+        };
+        frame = el.requestVideoFrameCallback(present);
       };
       if (el.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA && !el.seeking) void start();
       else el.addEventListener(el.seeking ? 'seeked' : 'loadeddata', () => void start(), options);

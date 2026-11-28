@@ -66,6 +66,7 @@ public sealed record UiPrefs
     public string NodAction { get; init; } = "playPause";
     public string ShakeAction { get; init; } = "none";
     public string SpatialPlayer { get; init; } = "windowsMix";
+    public string[] FollowPlaybackDevices { get; init; } = [];
     public int SpatialSpeakerAngle { get; init; } = 30;
     public string SpatialLevel { get; init; } = "boost";
     public Dictionary<string, PcEqProfile>? PcEqualizers { get; init; }

@@ -36,7 +36,8 @@ internal sealed class SpotifyRouting
         return [.. apps];
     }
 
-    internal static Saved Apply(SpatialApp app, int pid, string endpoint, Saved? expected = null)
+    internal static Saved Apply(SpatialApp app, int pid, string endpoint, Saved? expected = null,
+        (string Pair, string? DefaultMedia)? requiredOutput = null)
     {
         if (app.IsWindowsMix) throw new InvalidOperationException("Windows playback has no per-app mixer route.");
         if (Pending(app) && !RestoreAvailable(app)) throw new InvalidOperationException("restore");
@@ -45,6 +46,8 @@ internal sealed class SpotifyRouting
         string sink = Interface(endpoint);
         using var policy = new AppOutputPolicy();
         var before = new Saved(sink, policy.Read(pid, 0), policy.Read(pid, 1), identity, app.ProcessName);
+        if (requiredOutput is { } output && !UsesPairOutput(output.Pair, output.DefaultMedia, before))
+            throw new InvalidOperationException("outputChanged");
         if (expected != null && (!SpatialApp.SameIdentity(expected.Identity, identity) ||
             !MatchesMedia(expected, role => policy.Read(pid, role))))
             throw new InvalidOperationException("outputChanged");
@@ -76,6 +79,11 @@ internal sealed class SpotifyRouting
 
     internal static bool MatchesMedia(Saved expected, Func<int, string?> read) =>
         Same(expected.Console, read(0)) && Same(expected.Multimedia, read(1));
+
+    internal static bool UsesPairOutput(string pair, string? defaultMedia, Saved route) =>
+        Same(pair, defaultMedia) &&
+        (route.Console == null || Same(route.Console, Interface(pair))) &&
+        (route.Multimedia == null || Same(route.Multimedia, Interface(pair)));
 
     internal static bool Owns(int pid, string endpoint)
     {

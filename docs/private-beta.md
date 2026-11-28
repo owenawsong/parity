@@ -1,6 +1,6 @@
 # Parity 0.19 beta checklist
 
-Use the Parity 0.19.2 x64 Setup EXE from the [prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.2). The desktop app installs for the current user. The optional AirPods controls install Parity’s own Bluetooth service and reuse USB/IP if already installed and verified.
+Use the Parity 0.19.3 x64 Setup EXE from the [prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.3). The desktop app installs for the current user. The optional AirPods controls install Parity’s own Bluetooth service and reuse USB/IP if already installed and verified.
 
 ## Test setups
 
@@ -14,9 +14,9 @@ Record the AirPods firmware, Bluetooth adapter name and USB hardware ID, Windows
 
 ## Setup and removal
 
-1. Install desktop-only on a fresh Windows 11 x64 PC. Check that the native Bluetooth adapter and existing devices keep working.
+1. Install desktop-only on a fresh Windows 11 x64 PC. Check that the native Bluetooth adapter and existing devices keep working. Open Parity, pair through the in-app guide, then confirm the detected pair opens with a shortcut to Windows Sound settings.
 2. Run Setup with full AirPods controls selected and decline administrator approval. Check that the desktop app still opens and the adapter is untouched.
-3. Run Setup again with approval. If prompted, restart before pairing. Check the tray, Overview, and connection diagnostics. Verify that a Bluetooth keyboard or mouse, if paired, reconnects and that normal AirPods playback works.
+3. Run Setup again with approval. If a restart is required, check that Setup explains what remains and offers Close. Restart before pairing. Check the tray, Overview, and connection diagnostics. Pair a new set of AirPods, leave playback on speakers, then use the AirPods output action in Overview. Verify that a paired Bluetooth keyboard or mouse reconnects too.
 4. On a PC with WPods installed, confirm Setup offers desktop-only. Test migration by removing WPods through Windows first and adding Parity controls afterward.
 5. Update Parity and verify that its preferences and Start shortcut carry over.
 6. Uninstall from Installed apps. Verify that Parity restores the native Bluetooth adapter before removing the service, and that native Bluetooth playback still works after reboot. Check both choices for keeping and removing a Parity-installed USB/IP driver.

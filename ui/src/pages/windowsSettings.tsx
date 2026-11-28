@@ -95,6 +95,8 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
   const advanced = NavRow({ icon: 'adjustments', title: 'overview.advanced', desc: 'settings.advancedSummary',
     onclick: () => ctx.go('advanced') });
   const addPair = NavRow({ icon: 'plus', title: 'pair.title', desc: 'menu.addPairHint', onclick: () => ctx.go('pair') });
+  const connectionHelp = NavRow({ icon: 'bluetooth', title: 'settings.connectionHelp', desc: 'settings.connectionHelpHint',
+    onclick: () => ctx.go('advanced', 'diagnostics') });
 
   const toCaseFinder = NavRow({ icon: 'locator', title: 'finder.title', onclick: () => ctx.go('caseFinder') });
   const el = (
@@ -140,6 +142,7 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
           {nearby.row}
           {isPairside && popupBatteries.row}
           {addPair}
+          {isPairside && connectionHelp}
         </div>
       </section>
       <section class="wp-group" aria-labelledby="generalTitle">
@@ -243,7 +246,8 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
     const d = current();
     setHidden(deviceSection, !d);
     setHidden(nearby.row, !d);
-    setHidden(toolsSection, !d);
+    setHidden(toolsSection, !d && !isPairside);
+    setHidden(deviceTools, !d);
     if (!d) return;
     renderDeviceHeading(d);
     resumeSelect.value = String(d.host.earResumeSeconds ?? 15);

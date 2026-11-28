@@ -75,12 +75,12 @@ def overview(browser, web):
         page.evaluate("snapshot => window.fixture(snapshot)", snapshot)
 
     send({**initial, "devices": [], "state": None})
-    expect(page.get_by_role("heading", name="No AirPods yet")).to_be_visible()
-    expect(page.get_by_role("button", name="Open Bluetooth settings")).to_be_visible()
+    expect(page.get_by_role("heading", name="Pair your AirPods")).to_be_visible()
+    expect(page.get_by_role("button", name="Open Add a device")).to_be_visible()
     base = initial["devices"][0]
     send({**initial, "devices": [{**base, "conn": "notConnected"}], "state": None, "attached": None, "desktopOnly": True})
-    expect(page.get_by_text("Connect through Windows Bluetooth.", exact=False)).to_be_visible()
-    expect(page.get_by_role("button", name="Open Bluetooth settings", exact=True)).to_be_visible()
+    expect(page.get_by_text("Choose your AirPods as the output in Windows Sound settings.")).to_be_visible()
+    expect(page.get_by_role("button", name="Open Sound settings", exact=True)).to_be_visible()
     expect(page.get_by_role("button", name="Connect", exact=True)).to_be_hidden()
     for model, art, prefix, modes in MODELS:
         parts = ("headphone",) if art == "max" else ("left", "right", "case")
@@ -198,6 +198,94 @@ def overview_connection(browser, web):
     expect(poster).to_be_visible()
     page.get_by_role("button", name="Connect", exact=True).click()
     expect_images(settled, ["left.webp", "right.webp", "case.webp"])
+    assert not errors, errors
+    page.close()
+
+
+def overview_motion_handoff(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = data => {
+          if (data.type === 'init') window.motionInitial = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.motionFixture = send;""",
+    ) + """
+        const playOriginal = HTMLMediaElement.prototype.play;
+        const requestFrame = HTMLVideoElement.prototype.requestVideoFrameCallback;
+        const openingFrames = [];
+        let openingReleased = false;
+        window.delayedOpening = null;
+        HTMLVideoElement.prototype.requestVideoFrameCallback = function (callback) {
+          if (this.src.includes('local-pro3-intro') && !openingReleased) {
+            openingFrames.push([this, callback]);
+            return 0;
+          }
+          return requestFrame.call(this, callback);
+        };
+        HTMLMediaElement.prototype.play = function () {
+          if (this.src.includes('local-pro3-intro') && !window.delayedOpening) {
+            window.delayedOpening = this;
+            return Promise.resolve();
+          }
+          return playOriginal.call(this);
+        };
+        window.resumeOpening = () => {
+          openingReleased = true;
+          for (const [video, callback] of openingFrames) requestFrame.call(video, callback);
+          return playOriginal.call(window.delayedOpening);
+        };
+    """
+    page, errors = open_page(browser, web, host, reduced="no-preference", width=530)
+    page.wait_for_function("window.motionInitial?.state")
+    initial = page.evaluate("motionInitial")
+    pair = initial["devices"][0]
+    id = pair["id"]
+
+    def devices(conn, **extra):
+        page.evaluate("msg => motionFixture(msg)", {
+            "type": "devices", "attached": id if conn == "connected" else None,
+            "devices": [{**pair, "conn": conn, **extra}],
+        })
+
+    devices("notConnected")
+    expect(page.locator(".wp-hero__offline-art")).to_be_visible()
+    devices("elsewhere", caseOpen=True)
+    stage = page.locator(".wp-hero__visual")
+    poster = stage.locator(".wp-hero__art--poster")
+    intro = stage.locator("video.wp-connect-wait")
+    page.wait_for_function("() => window.delayedOpening !== null")
+    expect(poster).to_be_visible()
+    assert poster.evaluate("img => img.complete && img.naturalWidth > 0 && getComputedStyle(img).visibility === 'visible'")
+    expect(intro).to_be_hidden()
+    page.evaluate("resumeOpening()")
+    expect(intro).to_be_visible()
+    expect(poster).to_be_hidden()
+    rotation = stage.locator(".wp-connect-turn")
+    expect(rotation).to_be_visible(timeout=3500)
+    assert rotation.evaluate("""canvas => {
+        const { data } = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height);
+        return data.some((value, i) => i % 4 === 3 && value > 96);
+    }""")
+
+    # Preserve the same visual stage when Windows moves between discovery and
+    # Bluetooth attachment, including a lid packet that immediately reverses.
+    position = stage.bounding_box()
+    devices("notConnected", caseOpen=False)
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))")
+    expect(rotation).to_be_visible()
+    devices("elsewhere", caseOpen=True)
+    expect(rotation).to_be_visible()
+    devices("connecting", connectCancelable=False)
+    expect(page.get_by_text("Connecting…", exact=True)).to_be_visible()
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_hidden()
+    expect(rotation).to_be_visible()
+    assert abs(position["y"] - stage.bounding_box()["y"]) <= 2
+    devices("connecting", connectCancelable=True)
+    expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
+    devices("connected")
+    page.evaluate("state => motionFixture({type:'state', state})", initial["state"])
+    expect(page.locator(".wp-connect-motion")).to_be_visible()
+    expect(page.locator(".wp-hero--controls .wp-battery__art:visible")).to_have_count(3)
     assert not errors, errors
     page.close()
 
@@ -413,6 +501,322 @@ def audio_workspaces(browser, web):
         page.close()
 
 
+def audio_recovery_ux(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        "const send = (data) => receive?.({ data: structuredClone(data) }); window.audioFixture = send;",
+    ).replace(
+        "postMessage: (command) => queueMicrotask(() => onCommand(command)),",
+        """postMessage: command => {
+          (window.audioCommands ||= []).push(command);
+          if (!['usePairOutput', 'recordMicCheck', 'setMicSamplePlayback'].includes(command.type))
+            queueMicrotask(() => onCommand(command));
+        },""",
+    )
+    for width in (385, 700):
+        page, errors = open_page(browser, web, host, width=width)
+
+        def send(**message):
+            page.evaluate("msg => audioFixture(msg)", message)
+
+        page.locator('[data-destination="audioMotion"]').click()
+        output = page.locator(".wp-sound-output")
+        eq = page.locator("#sound-equalizer")
+        expect(output).to_be_hidden()
+        send(type="outputRoute", id="pro", otherOutput="Speakers", defaultOutput={"name": "Speakers", "onPair": False})
+        action = output.get_by_role("button", name="Use AirPods")
+        expect(action).to_be_visible()
+        assert output.bounding_box()["y"] < eq.bounding_box()["y"]
+        action.click()
+        assert page.evaluate("audioCommands.at(-1).type") == "usePairOutput"
+        send(type="outputRoute", id="pro", otherOutput="Speakers", action="switching",
+             defaultOutput={"name": "Speakers", "onPair": False})
+        expect(output.get_by_role("button")).to_be_focused()
+        expect(output.get_by_role("button")).to_have_attribute("aria-disabled", "true")
+        send(type="outputRoute", id="pro", otherOutput=None, defaultOutput={"name": "AirPods Pro", "onPair": True})
+        expect(output).to_be_hidden()
+        expect(eq).to_be_focused()
+
+        page.locator('[data-destination="micSetup"]').click()
+        page.wait_for_function("() => audioCommands.findLast(c => c.type === 'watchMicSetup')?.value === true")
+        watch = page.evaluate("audioCommands.findLast(c => c.type === 'watchMicSetup').request")
+        card = page.locator(".wp-mic-audition")
+        setup = dict(type="micSetup", watchRequest=watch, input=None, callsInput=None, callsId=None,
+                     targetId=None, target=None, settingDefault=False, routeError=None, output="Speakers",
+                     defaultInput=False, defaultCalls=False, callsMuted=False, capturedMs=0,
+                     fault=None, canMonitor=False, monitoring=None, sources=[])
+        send(**setup)
+        expect(card.locator(".wp-mic-source__name")).to_contain_text("AirPods input unavailable")
+        expect(card.get_by_role("meter")).to_be_hidden()
+        record_button = card.get_by_role("button", name="Record sample")
+        expect(record_button).to_be_disabled()
+        disabled_fill = record_button.evaluate("button => getComputedStyle(button).backgroundColor")
+        expect(card.get_by_role("button", name="Open sound settings")).to_be_visible()
+        setup.update(targetId="airpods-input", target="AirPods input", callsId="usb-input",
+                     callsInput="USB microphone", sampleOutputs=[{"id": "speakers-id", "name": "Speakers"}])
+        send(**setup)
+        expect(card.get_by_role("meter")).to_be_visible()
+        expect(record_button).to_be_enabled()
+        expect(record_button).not_to_have_css("background-color", disabled_fill)
+        record_button.click()
+        recorded = page.evaluate("audioCommands.findLast(c => c.type === 'recordMicCheck')")
+        assert recorded["id"] == "airpods-input"
+        send(type="micCheck", request=recorded["request"], status="ready", endpoint=recorded["id"],
+             sample=True, durationMs=1700, envelope=[-24, -20, -27])
+        card.get_by_role("combobox", name="Test input").select_option("calls")
+        expect(card.get_by_text("Windows call input · USB microphone")).to_be_visible()
+        expect(card.get_by_text("Recorded with AirPods Pro")).to_be_visible()
+        play = card.get_by_role("button", name="Play sample")
+        expect(play).to_be_enabled()
+        picker = card.get_by_role("combobox", name="Sample output")
+        picker.select_option("speakers-id")
+        send(**{**setup, "sampleOutputs": []})
+        expect(card.get_by_text("The selected output disconnected.", exact=False)).to_be_visible()
+        expect(play).to_be_disabled()
+        picker.select_option("")
+        expect(play).to_be_enabled()
+        play.click()
+        assert page.evaluate("audioCommands.at(-1).request") == recorded["request"]
+        assert card.evaluate("card => card.scrollWidth === card.clientWidth"), width
+        assert not errors, errors
+        page.close()
+
+
+def playback_recovery_ux(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = (data) => {
+          if (data.type === 'init') window.audioInitial = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.audioFixture = send;""",
+    ).replace(
+        "postMessage: (command) => queueMicrotask(() => onCommand(command)),",
+        "postMessage: command => { (window.recoveryCommands ||= []).push(command); queueMicrotask(() => onCommand(command)); },",
+    )
+    page, errors = open_page(browser, web, host, width=390)
+    page.wait_for_function("window.audioInitial")
+
+    def send(**message):
+        page.evaluate("msg => audioFixture(msg)", message)
+
+    initial = page.evaluate("audioInitial")
+    pair = initial["devices"][0]
+    id = pair["id"]
+    route = dict(type="spotifySpatial", id=id, source="windowsMix", mode="stereo")
+    send(type="outputRoute", id=id, otherOutput="Speakers", defaultOutput={"name": "Speakers", "onPair": False})
+    row = page.locator(".wp-output-route")
+    expect(row.get_by_role("button", name="Use AirPods")).to_be_visible()
+    send(**route, status="callPaused", resumeMode="stereo", resumeReason="callPaused", pcEqEnabled=True)
+    expect(row.get_by_text("Audio processing paused for a call")).to_be_visible()
+    expect(row.get_by_role("button", name="Use AirPods")).to_be_hidden()
+    row.get_by_role("button", name="Skip automatic restore").click()
+    assert page.evaluate("recoveryCommands.findLast(c => c.type === 'cancelPlaybackRecovery').id") == id
+    send(**route, status="idle", pcEqEnabled=False)
+    expect(row.get_by_role("button", name="Use AirPods")).to_be_visible()
+    send(type="outputRoute", id=id, otherOutput=None, defaultOutput={"name": "AirPods", "onPair": True})
+    expect(row).to_be_hidden()
+
+    send(type="devices", devices=[{**pair, "conn": "reconnecting"}], attached=None)
+    send(**route, status="reconnectingAudio", resumeMode="tracked", resumeReason="reconnectingAudio")
+    expect(row.get_by_text("Restoring AirPods playback")).to_be_visible()
+    assert row.evaluate("el => el.scrollWidth <= el.clientWidth")
+    page.locator('[data-destination="audioMotion"]').click()
+    room = page.locator(".wp-spatial-room")
+    expect(room.get_by_text("Parity will try to restore playback processing when your AirPods’ output returns.")).to_be_visible()
+    room.get_by_role("button", name="Skip automatic restore").click()
+    assert page.evaluate("recoveryCommands.filter(c => c.type === 'cancelPlaybackRecovery').length") == 2
+    send(type="devices", devices=[pair], attached=id)
+    send(type="state", state=initial["state"])
+    send(**route, status="starting", startingMode="stereo", pcEqEnabled=True)
+    room.get_by_role("button", name="Cancel", exact=True).click()
+    assert page.evaluate("recoveryCommands.filter(c => c.type === 'cancelPlaybackRecovery').length") == 3
+    assert not errors, errors
+    page.close()
+
+
+def playback_follow_ux(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = data => {
+          if (data.type === 'init') window.followInitial = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.followFixture = send;""",
+    ).replace(
+        "postMessage: (command) => queueMicrotask(() => onCommand(command)),",
+        "postMessage: command => { (window.followCommands ||= []).push(command); queueMicrotask(() => onCommand(command)); },",
+    )
+    page, errors = open_page(browser, web, host, width=390)
+    page.wait_for_function("window.followInitial")
+    initial = page.evaluate("window.followInitial")
+    pair = initial["devices"][0]
+    id = pair["id"]
+    route = dict(type="spotifySpatial", profileId=id, id=id, source="spotify", mode="stereo", status="idle",
+                 apps=[dict(key="spotify", name="Spotify")], rememberedSources=["spotify"])
+
+    def send(**message):
+        page.evaluate("value => followFixture(value)", message)
+
+    follow = page.locator(".wp-follow-route")
+    expect(follow).to_be_hidden()
+    page.keyboard.press("Control+k")
+    page.get_by_role("combobox", name="Find a setting").fill("follow playback")
+    page.get_by_role("option", name=re.compile("^Audio routing")).click()
+    toggle = page.get_by_role("switch", name="Follow playback")
+    send(**{**route, "rememberedSources": []})
+    expect(toggle).to_be_disabled()
+    send(**route, followEnabled=False)
+    expect(toggle).to_be_enabled()
+    toggle.click()
+    assert page.evaluate("followCommands.findLast(c => c.type === 'setPlaybackFollow')") == {
+        "type": "setPlaybackFollow", "id": id, "value": True}
+    send(**route, followEnabled=True, followState="waiting")
+    expect(toggle).to_be_checked()
+    page.locator('[data-destination="home"]').click()
+    expect(follow.get_by_text("Waiting for a saved app to play")).to_be_visible()
+    send(**route, followEnabled=True, followState="active", pcEqEnabled=True)
+    expect(follow.get_by_text("Spotify · PC EQ")).to_be_visible()
+    send(**route, followEnabled=True, followState="ambiguous")
+    expect(follow.get_by_text("Multiple audio sources", exact=False)).to_be_visible()
+    follow.get_by_role("button", name="Pause", exact=True).click()
+    assert page.evaluate("followCommands.findLast(c => c.type === 'holdPlaybackFollow').value") is True
+    send(**route, followEnabled=True, followState="manual")
+    follow.get_by_role("button", name="Resume", exact=True).click()
+    assert page.evaluate("followCommands.findLast(c => c.type === 'holdPlaybackFollow').value") is False
+    send(**route, followEnabled=True, followState="call", resumeMode="stereo", resumeReason="callPaused")
+    expect(follow).to_be_hidden()
+    expect(page.get_by_text("Audio processing paused for a call")).to_be_visible()
+    send(**{**route, "profileId": "00:00:00:00:00:21"}, followEnabled=True, followState="active")
+    expect(follow).to_be_hidden()
+    assert not errors, errors
+    page.close()
+
+
+def pairing_handoff(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = (data) => {
+          if (data.type === 'init' && !window.pairInit) window.pairInit = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.pairFixture = send;""",
+    ).replace(
+        "postMessage: (command) => queueMicrotask(() => onCommand(command)),",
+        """postMessage: command => {
+          (window.pairCommands ||= []).push(command);
+          if (!['connect', 'usePairOutput'].includes(command.type)) queueMicrotask(() => onCommand(command));
+        },""",
+    )
+    for desktop_only in (False, True):
+        page, errors = open_page(browser, web, host, width=390)
+
+        def send(message):
+            page.evaluate("message => pairFixture(message)", message)
+
+        page.wait_for_function("window.pairInit")
+        initial = page.evaluate("pairInit")
+        original = initial["devices"][0]
+        send({**initial, "devices": [], "state": None, "attached": None, "desktopOnly": desktop_only})
+        expect(page.get_by_role("heading", name="Pair your AirPods")).to_be_visible()
+        page.get_by_role("button", name="Open Add a device").click()
+        expect(page.get_by_text("After pairing in Windows, return here to finish connecting.")).to_be_visible()
+        paired = {**original, "conn": "notConnected", "name": "First pair"}
+        send({"type": "devices", "devices": [paired], "attached": None})
+        expect(page.locator(".wp-hero").get_by_role("status")).to_have_text("Paired in Windows")
+        expect(page.get_by_role("heading", name="Pair your AirPods")).to_be_hidden()
+        if desktop_only:
+            page.locator(".wp-hero").get_by_role("button", name="Open Sound settings", exact=True).click()
+            assert page.evaluate("pairCommands.at(-1).type") == "openSoundSettings"
+        else:
+            page.locator(".wp-hero").get_by_role("button", name="Connect", exact=True).click()
+            assert page.evaluate("pairCommands.findLast(c => c.type === 'connect').id") == paired["id"]
+            send({"type": "devices", "devices": [{**paired, "conn": "connected"}], "attached": paired["id"]})
+            send({"type": "state", "state": initial["state"]})
+            send({"type": "outputRoute", "id": paired["id"], "otherOutput": "Speakers",
+                  "defaultOutput": {"name": "Speakers", "onPair": False}})
+            output = page.locator(".wp-output-route")
+            expect(output).to_contain_text("Speakers")
+            output.get_by_role("button", name="Use AirPods", exact=True).click()
+            assert page.evaluate("pairCommands.findLast(c => c.type === 'usePairOutput').id") == paired["id"]
+            send({"type": "outputRoute", "id": paired["id"], "otherOutput": None,
+                  "defaultOutput": {"name": "First pair", "onPair": True}})
+            expect(output).to_be_hidden()
+
+            page.locator('[data-destination="windows"]').click()
+            page.locator(".wp-app-settings").get_by_role("button", name="Pair AirPods", exact=False).click()
+            expect(page.get_by_role("heading", name="Pair AirPods")).to_be_visible()
+            page.get_by_role("button", name="Open Add a device").click()
+            send({"type": "devices", "devices": [{**paired, "conn": "connected"}], "attached": paired["id"]})
+            expect(page.get_by_role("heading", name="Pair AirPods")).to_be_visible()
+            added = {**paired, "id": "second-pair", "name": "Second pair"}
+            send({"type": "devices", "devices": [{**paired, "conn": "connected"}, added], "attached": paired["id"]})
+            expect(page.locator(".wp-hero").get_by_role("status")).to_have_text("Paired in Windows")
+            expect(page.locator(".wp-hero").get_by_role("button", name="Second pair")).to_be_visible()
+        assert not errors, errors
+        page.close()
+
+
+def navigation_ux(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = (data) => {
+          if (data.type === 'init') window.uxInitial = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.uxFixture = send;""",
+    ).replace(
+        "postMessage: (command) => queueMicrotask(() => onCommand(command)),",
+        "postMessage: command => { (window.uxCommands ||= []).push(command); queueMicrotask(() => onCommand(command)); },",
+    )
+    for width in (375, 520, 900):
+        page, errors = open_page(browser, web, host, width=width)
+        heading = lambda name: page.get_by_role("heading", name=name, exact=True)
+        search = page.get_by_role("combobox", name="Find a setting")
+        back = page.locator(".wp-content-back")
+        page.locator('[data-destination="controls"]').click()
+        expect(heading("Controls")).to_be_visible()
+        scroll_frame = page.locator(".wp-body")
+        scroll_frame.evaluate("node => node.scrollTop = 120")
+        start_scroll = scroll_frame.evaluate("node => node.scrollTop")
+        page.keyboard.press("Control+k")
+        expect(page.get_by_role("option", name=re.compile("Microphone test", re.I))).to_be_visible()
+        search.fill("totally unrelated thing")
+        expect(page.get_by_text("No matching settings")).to_be_visible()
+        search.fill("audio-routing")
+        expect(page.get_by_role("option", name=re.compile("^Audio routing"))).to_be_visible()
+        search.press("Enter")
+        expect(heading("Sound")).to_be_visible()
+        expect(back).to_have_attribute("title", "Back to Controls")
+        routing = page.locator(".wp-room__tools").filter(has_text="Audio routing")
+        expect(routing).to_have_attribute("open", "")
+        expect(routing.locator("summary")).to_be_focused()
+        page.keyboard.press("Alt+ArrowLeft")
+        expect(heading("Controls")).to_be_visible()
+        assert abs(scroll_frame.evaluate("node => node.scrollTop") - start_scroll) <= 1
+        page.keyboard.press("Escape")
+        expect(heading("Controls")).to_be_visible()
+
+        initial = page.evaluate("uxInitial")
+        page.evaluate("init => uxFixture(init)", {**initial, "devices": [], "state": None, "attached": None})
+        expect(heading("Pair your AirPods")).to_be_visible()
+        expect(page.get_by_role("radio", name="Front tap")).to_be_checked()
+        page.get_by_role("radio", name="Rear button").click()
+        expect(page.get_by_text("Hold the button on the back", exact=True)).to_be_visible()
+        page.get_by_role("radio", name="AirPods Max").click()
+        expect(page.get_by_text("Hold the listening mode button", exact=True)).to_be_visible()
+        page.get_by_role("button", name="Open Add a device").click()
+        assert page.evaluate("uxCommands.at(-1).type") == "openAddDevice"
+        page.keyboard.press("Control+k")
+        search.fill("troubleshoot")
+        search.press("Enter")
+        expect(heading("Advanced settings")).to_be_visible()
+        expect(heading("Troubleshooting")).to_be_visible()
+        expect(page.locator(".wp-pceq")).to_be_hidden()
+        back.click()
+        expect(heading("Pair your AirPods")).to_be_visible()
+        expect(page.get_by_role("radio", name="AirPods Max")).to_be_checked()
+        assert page.locator(".wp-body").evaluate("node => node.scrollWidth <= node.clientWidth"), width
+        assert not errors, errors
+        page.close()
+
+
 def motion_feedback(browser, web):
     host = MAIN_HOST.replace(
         "const send = (data) => receive?.({ data: structuredClone(data) });",
@@ -528,7 +932,7 @@ def pc_equalizer(browser, web):
 
     def open_advanced():
         page.locator('[data-destination="windows"]').click()
-        page.get_by_role("button", name="Advanced settings", exact=False).click()
+        page.locator(".wp-app-settings").get_by_role("button", name="Advanced settings", exact=False).click()
         expect(panel.locator("summary")).to_be_visible()
         expect(panel).not_to_have_attribute("open", "")
 
@@ -601,6 +1005,10 @@ def pc_equalizer(browser, web):
     panel.get_by_role("button", name="Change playback source").click()
     expect(audio_routing).to_have_attribute("open", "")
     page.wait_for_function("() => eqCommands.findLast(c => c.type === 'watchSpotifyRoom')?.value === true")
+    page.get_by_role("button", name="Back to Advanced settings", exact=True).click()
+    expect(panel).to_have_attribute("open", "")
+    panel.get_by_role("button", name="Change playback source").click()
+    expect(audio_routing).to_have_attribute("open", "")
     picker = audio_routing.locator("select")
     remember = audio_routing.get_by_role("switch", name="Remember sound settings")
     apps = [{"key": "spotify", "name": "Spotify"}, {"key": "appleMusic", "name": "Apple Music"}]
@@ -697,14 +1105,18 @@ def docked_batteries(browser, web):
     left_bud = {"pct": 94, "charging": True}
     right_bud = {"pct": 93, "charging": True}
 
-    def report(left, right):
-        device = {**pair, "conn": "notConnected", "caseBroadcast": case_report,
+    def report(left, right, conn="elsewhere"):
+        device = {**pair, "conn": conn, "batteries": None, "caseBroadcast": case_report,
                   "caseBuds": {"left": left, "right": right, "seenAt": seen_at}}
         page.evaluate("message => window.fixture(message)",
                       {"type": "devices", "devices": [device], "attached": None})
 
-    report(left_bud, right_bud)
     levels = page.locator(".wp-nearby-levels")
+    report(left_bud, right_bud, "notConnected")
+    page.clock.fast_forward(450)
+    expect(levels).to_be_hidden()
+    expect(page.locator(".wp-hero").get_by_role("button", name="Connect", exact=True)).to_be_visible()
+    report(left_bud, right_bud)
     expect(levels.get_by_text("94%", exact=True)).to_be_visible()
     expect(levels.get_by_text("93%", exact=True)).to_be_visible()
     expect(levels.get_by_text("81%", exact=True)).to_be_visible()
@@ -712,8 +1124,16 @@ def docked_batteries(browser, web):
     report(left_bud, None)
     expect(levels.get_by_text("93%", exact=True)).to_be_hidden()
     expect(levels.get_by_text("94%", exact=True)).to_be_visible()
-    page.clock.fast_forward(46_000)
+    report(left_bud, right_bud, "notConnected")
+    expect(levels.get_by_text("94%", exact=True)).to_be_visible()
+    page.clock.fast_forward(450)
     expect(levels).to_be_hidden()
+    report(left_bud, right_bud)
+    page.clock.fast_forward(46_000)
+    expect(levels.get_by_text("94%", exact=True)).to_be_hidden()
+    expect(levels.get_by_text("93%", exact=True)).to_be_hidden()
+    expect(levels.get_by_text("Live from case")).to_be_hidden()
+    expect(levels.get_by_text(re.compile("^Seen "))).to_be_visible()
     assert not errors, errors
     page.close()
 
@@ -1004,9 +1424,16 @@ if __name__ == "__main__":
         overview(browser, stage / "web")
         nearby(browser, stage / "web")
         overview_connection(browser, stage / "web")
+        if (stage / "web" / "local-pro3-intro.webm").is_file():
+            overview_motion_handoff(browser, stage / "web")
         overview_registration(browser, stage / "web")
         onboard_equalizer(browser, stage / "web")
         audio_workspaces(browser, stage / "web")
+        audio_recovery_ux(browser, stage / "web")
+        playback_recovery_ux(browser, stage / "web")
+        playback_follow_ux(browser, stage / "web")
+        navigation_ux(browser, stage / "web")
+        pairing_handoff(browser, stage / "web")
         motion_feedback(browser, stage / "web")
         pc_equalizer(browser, stage / "web")
         docked_batteries(browser, stage / "web")

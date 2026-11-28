@@ -16,6 +16,7 @@ using Microsoft.Win32;
 
 internal static class Setup
 {
+    internal enum Outcome { Ready, DesktopOnly, ApprovalCanceled, ControlsFailed, RestartRequired }
     private const string RuntimeKey = @"SOFTWARE\dotnet\Setup\InstalledVersions\x64";
     private const string EdgeKey = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string DotNetUrl = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe";
@@ -124,7 +125,7 @@ internal static class Setup
         }
     }
 
-    internal static string Install(bool bluetooth, IProgress<string> status)
+    internal static Outcome Install(bool bluetooth, IProgress<string> status)
     {
         EnsureDesktopClosed();
         string temp = NewTemp();
@@ -146,9 +147,8 @@ internal static class Setup
             }
             InstallDesktop(null, status);
             if (!bluetooth)
-                return BluetoothProvisioning.Installed
-                    ? "Parity is installed. You can open it now."
-                    : "Parity desktop is installed. Run Setup again to add full AirPods controls.";
+                return BluetoothProvisioning.PendingRestart ? Outcome.RestartRequired :
+                    BluetoothProvisioning.Installed ? Outcome.Ready : Outcome.DesktopOnly;
             status.Report("Waiting for administrator approval for AirPods controls…");
             int result;
             try
@@ -166,13 +166,13 @@ internal static class Setup
             catch (Win32Exception error)
             {
                 if (error.NativeErrorCode != 1223) throw;
-                return "Parity desktop is installed. AirPods controls were skipped when administrator approval was canceled.";
+                return Outcome.ApprovalCanceled;
             }
             if (result == BluetoothProvisioning.RestartRequired)
-                return "Parity is installed. Restart Windows when convenient to finish enabling AirPods controls.";
+                return Outcome.RestartRequired;
             if (result != 0)
-                return "Parity desktop is installed. Run Setup again to retry the optional AirPods controls.";
-            return "Parity is installed. Pair your AirPods through Windows Bluetooth and open Parity.";
+                return Outcome.ControlsFailed;
+            return Outcome.Ready;
         }
         finally { CleanTemp(temp); }
     }
@@ -314,41 +314,51 @@ internal static class Setup
 
 internal sealed class SetupWindow : Form
 {
+    private readonly Label heading = new Label();
     private readonly Label status = new Label();
     private readonly Button next = new Button();
-    private readonly CheckBox bluetooth = new CheckBox();
+    private readonly RadioButton desktop = new RadioButton();
+    private readonly RadioButton bluetooth = new RadioButton();
     private readonly ProgressBar progress = new ProgressBar();
+    private readonly Label desktopInfo = new Label();
     private readonly Label info = new Label();
     private readonly LinkLabel settings = new LinkLabel();
     private bool busy;
     private bool installed;
+    private bool needsRestart;
 
     internal SetupWindow()
     {
         Text="Parity Setup";
-        ClientSize=new Size(544,365);
-        MinimumSize=new Size(544,404);
+        ClientSize=new Size(544,406);
+        MinimumSize=new Size(544,445);
         StartPosition=FormStartPosition.CenterScreen;
         MaximizeBox=false;
         Font=new Font("Segoe UI",10);
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        var layout=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(25), ColumnCount=1, RowCount=7 };
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        var layout=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(25), ColumnCount=1, RowCount=9 };
+        for (int row = 0; row < 6; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        var heading=new Label { Text="Install Parity", Font=new Font(Font.FontFamily,23,FontStyle.Bold),
-            AutoSize=true, Margin=new Padding(0,0,0,12) };
-        bluetooth.Text = "Add full AirPods controls";
+        heading.Text = File.Exists(Setup.DesktopExe) ? "Update Parity" : "Install Parity";
+        heading.Font = new Font(Font.FontFamily, 23, FontStyle.Bold);
+        heading.AutoSize = true;
+        heading.Margin = new Padding(0, 0, 0, 14);
+        desktop.Text = "Desktop only";
+        desktop.AutoSize = true;
+        desktop.Checked = true;
+        desktop.Margin = new Padding(0, 0, 0, 5);
+        desktopInfo.AutoSize = true;
+        desktopInfo.MaximumSize = new Size(450, 0);
+        desktopInfo.Margin = new Padding(20, 0, 0, 15);
+        bluetooth.Text = "Desktop and AirPods controls";
         bluetooth.AutoSize = true;
         bluetooth.Margin = new Padding(0, 0, 0, 6);
         bluetooth.CheckedChanged += delegate { RefreshInstallButton(); };
         info.AutoSize = true;
-        info.MaximumSize = new Size(474, 0);
-        info.Margin = new Padding(0, 0, 0, 16);
+        info.MaximumSize = new Size(450, 0);
+        info.Margin = new Padding(20, 0, 0, 13);
         settings.Text = "Open Installed apps";
         settings.AutoSize = true;
         settings.Margin = new Padding(0, 0, 0, 12);
@@ -373,6 +383,8 @@ internal sealed class SetupWindow : Form
         next.Anchor=AnchorStyles.Right;
         next.Click+=Begin;
         layout.Controls.Add(heading);
+        layout.Controls.Add(desktop);
+        layout.Controls.Add(desktopInfo);
         layout.Controls.Add(bluetooth);
         layout.Controls.Add(info);
         layout.Controls.Add(settings);
@@ -390,12 +402,17 @@ internal sealed class SetupWindow : Form
     {
         if (busy || installed) return;
         bool hasWPods = BluetoothProvisioning.WPodsPresent;
+        bool controlsInstalled = BluetoothProvisioning.Installed;
+        desktopInfo.Text = controlsInstalled ? "Update the desktop app and keep your installed AirPods controls." :
+            "Keep Windows Bluetooth in charge of pairing and playback.";
+        desktop.AccessibleDescription = desktopInfo.Text;
         bluetooth.Enabled = !hasWPods;
-        if (hasWPods) bluetooth.Checked = false;
+        if (hasWPods) desktop.Checked = true;
         settings.Visible = hasWPods;
         info.Text = hasWPods
-            ? "WPods currently manages Bluetooth. Remove it in Installed apps, then return here to add Parity's AirPods controls."
-            : "Adds a Bluetooth service and a signed USB/IP driver for listening modes, EQ and other earbud settings. Windows might briefly lose Bluetooth and may ask you to restart.";
+            ? "WPods currently manages Bluetooth. Remove it in Installed apps before choosing Parity’s AirPods controls."
+            : "Get battery readings, listening modes, and settings your AirPods support. Adds a Bluetooth service and a signed USB/IP driver. Requires administrator approval and may require a restart.";
+        bluetooth.AccessibleDescription = info.Text;
         RefreshInstallButton();
     }
 
@@ -405,10 +422,39 @@ internal sealed class SetupWindow : Form
             next.Text = bluetooth.Checked ? "Install with AirPods controls" : "Install desktop only";
     }
 
+    private void ShowCompletion(Setup.Outcome outcome)
+    {
+        installed = true;
+        needsRestart = outcome == Setup.Outcome.RestartRequired;
+        desktop.Visible = desktopInfo.Visible = bluetooth.Visible = info.Visible = settings.Visible = false;
+        heading.Text = needsRestart ? "Restart to finish setup" :
+            outcome == Setup.Outcome.Ready ? "Parity is ready" : "Parity desktop is ready";
+        switch (outcome)
+        {
+            case Setup.Outcome.RestartRequired:
+                status.Text = "The desktop app is installed. Restart Windows, then open Parity to finish connecting your AirPods.";
+                break;
+            case Setup.Outcome.ApprovalCanceled:
+                status.Text = "You can pair and play through Windows now. Run Setup again and approve the prompt to add AirPods controls.";
+                break;
+            case Setup.Outcome.ControlsFailed:
+                status.Text = "The desktop app is installed. Check Windows Bluetooth or run Setup again to retry AirPods controls.";
+                break;
+            case Setup.Outcome.DesktopOnly:
+                status.Text = "Open Parity to pair in Windows. You can add AirPods controls later by running Setup again.";
+                break;
+            default:
+                status.Text = "Open Parity to pair your AirPods or connect a pair you already use with this PC.";
+                break;
+        }
+        next.Text = needsRestart ? "Close" : "Open Parity";
+    }
+
     private async void Begin(object sender,EventArgs args)
     {
         if (installed)
         {
+            if (needsRestart) { Close(); return; }
             try { Process.Start(Setup.DesktopExe); Close(); }
             catch (Win32Exception error) { status.Text=error.Message; }
             return;
@@ -418,15 +464,14 @@ internal sealed class SetupWindow : Form
         busy=true;
         next.Enabled=false;
         bool addControls = bluetooth.Checked && bluetooth.Enabled;
+        desktop.Enabled=false;
         bluetooth.Enabled=false;
         progress.Visible=true;
         status.ForeColor=SystemColors.ControlText;
         try
         {
-            var reporter=new Progress<string>(message=> status.Text=message);
-            status.Text=await Task.Run(()=>Setup.Install(addControls, reporter));
-            installed=true;
-            next.Text="Open Parity";
+            var reporter=new Progress<string>(message=> { if (!installed) status.Text=message; });
+            ShowCompletion(await Task.Run(()=>Setup.Install(addControls, reporter)));
         }
         catch (Exception error)
         {
@@ -436,7 +481,9 @@ internal sealed class SetupWindow : Form
         {
             busy=false;
             progress.Visible=false;
+            desktop.Enabled=true;
             next.Enabled=true;
+            if (installed) next.Focus();
             RefreshBluetoothChoice();
         }
     }

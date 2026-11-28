@@ -76,11 +76,13 @@
   gap: 6px 16px;
   padding: 12px 14px;
 }
-.wp-sound-output__details { flex: 1 1 160px; min-width: 0; overflow-wrap: anywhere; }
+.wp-sound-output > .wp-icon { flex: none; inline-size: 17px; block-size: 17px; color: var(--text-secondary); }
+.wp-sound-output__details { flex: 1 1 121px; min-width: 0; overflow-wrap: anywhere; }
 .wp-sound-output__details h2 { margin: 0 0 2px; font-size: 12px; font-weight: 500; color: var(--text-secondary); }
 .wp-sound-output__details strong { font-size: 14px; font-weight: 600; }
 .wp-sound-output__details p { margin-block: 3px 0; }
-.wp-sound-output .wp-link { min-height: 32px; text-align: start; }
+.wp-sound-output .wp-link { min-height: 32px; margin-inline-start: auto; text-align: start; }
+.wp-sound-output .wp-link[aria-disabled='true'] { color: var(--text-secondary); cursor: default; text-decoration: none; }
 
 .wp-audio-motion .wp-sound-source-list > details {
   margin: 0;

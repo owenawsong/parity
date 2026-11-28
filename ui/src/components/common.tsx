@@ -106,7 +106,7 @@ export const createSwitch = (
 
 const Step = (p: { n: string; title: LabelKey; desc: LabelKey }) => (
   <li>
-    <span class="wp-steps__icon t-body-strong">{p.n}</span>
+    <span class="wp-steps__icon t-body-strong" aria-hidden="true">{p.n}</span>
     <span>
       <span class="wp-steps__title" l:text={p.title} />
       <span class="wp-steps__desc" l:text={p.desc} />
@@ -140,17 +140,36 @@ export const PairSteps = () => {
       </ol>,
     },
   ] as const;
+  let instructions!: HTMLDivElement;
+  let resize: Animation | null = null;
+  let reveal: Animation | null = null;
   const picker = createSegmented({
     name: 'pairModel', legend: 'pair.model', items: models.map(({ value, label }) => ({ value, label })),
     onChange: selected => {
+      const animate = instructions.isConnected && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const previous = animate ? instructions.getBoundingClientRect().height : 0;
+      resize?.cancel();
+      reveal?.cancel();
       for (const model of models) (model.steps as HTMLElement).hidden = model.value !== selected;
+      if (animate) {
+        const current = models.find(model => model.value === selected)?.steps as HTMLElement | undefined;
+        const height = instructions.getBoundingClientRect().height;
+        if (Math.abs(previous - height) > 1) {
+          resize = instructions.animate([{ height: `${previous}px` }, { height: `${height}px` }],
+            { duration: 185, easing: 'cubic-bezier(.2,.7,.2,1)' });
+        }
+        if (current) reveal = current.animate([{ opacity: .72 }, { opacity: 1 }], { duration: 150, easing: 'ease-out' });
+      }
     },
   });
   picker.set('front');
-  const el = <div class="wp-pair-instructions">{picker.el}</div> as HTMLDivElement;
+  const el = <div class="wp-pair-instructions">
+    <span class="wp-pair-instructions__label" l:text="pair.model" />{picker.el}
+    <div class="wp-pair-instructions__steps" ref={instructions} />
+  </div> as HTMLDivElement;
   for (const model of models) {
     (model.steps as HTMLElement).hidden = model.value !== 'front';
-    el.append(model.steps);
+    instructions.append(model.steps);
   }
   return el;
 };

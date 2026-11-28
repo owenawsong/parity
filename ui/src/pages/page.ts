@@ -28,7 +28,7 @@ export type Page = {
   el: HTMLDivElement;
   anchors?: Record<string, HTMLElement>;
   sections: Partial<Record<Section, () => void>>;
-  returnFocus?: (from: PageName) => HTMLElement | null;
+  returnFocus?: (from: PageName, previousFocus: HTMLElement | null) => HTMLElement | null;
   enter?: () => void;
   leave?: () => void;
 };
@@ -36,4 +36,5 @@ export type Page = {
 export type Ctx = {
   go: (page: PageName, anchor?: string) => void;
   update: (...sections: Section[]) => void;
+  beginPairing: () => void;
 };

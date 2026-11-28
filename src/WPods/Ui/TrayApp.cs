@@ -520,6 +520,9 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             UpdateActivity(false);
             UpdateNowPlayingWatch();
+#if PAIRSIDE_LIVE
+            UpdatePlaybackFollow();
+#endif
         }
         if (state is not null && (dirty & Dirty.Status) != 0)
         {
@@ -751,10 +754,11 @@ internal sealed partial class TrayApp : ApplicationContext
         w.WriteStartArray("devices");
         foreach (KnownDevice device in _devices)
         {
-            string conn = Conn(device, out _);
+            string conn = Conn(device, out var offer);
             MessageWriter.WriteDevice(w, device, conn, conn == "elsewhere" ? _nearby.GetNearbyBatteries(device.Address) : null, _settings.Get(device.Address),
                 _settings.GetPodSettings(device.Address), _settings.GetEarDetection(device.Address),
-                _settings.GetAllowOff(device.Address), _settings.GetMicSide(device.Address), _nearby.CaseLidOpen(device.Address),
+                _settings.GetAllowOff(device.Address), _settings.GetMicSide(device.Address),
+                _connecting.Contains(device.Address) || offer?.State == OfferState.Connecting, _nearby.CaseLidOpen(device.Address),
                 _nearby.GetCaseBroadcast(device.Address), _caseHistory?.Get(device.Address), _nearby.GetCaseBudBroadcast(device.Address));
         }
         w.WriteEndArray();

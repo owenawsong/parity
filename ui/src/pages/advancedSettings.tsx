@@ -81,6 +81,7 @@ export const createAdvancedSettings = (ctx: Ctx): Page => {
     icon: 'mixer', title: 'mixer.title', desc: 'mixer.desc', onclick: () => ctx.go('mixer'),
   });
   let windowsGroup!: HTMLElement;
+  let bluetoothGroup!: HTMLElement;
   let deviceAdvanced!: HTMLElement;
   let balanceBlock!: HTMLDivElement;
   let balanceHint!: HTMLDivElement;
@@ -117,7 +118,7 @@ export const createAdvancedSettings = (ctx: Ctx): Page => {
         <div class="wp-list">{NavRow({ icon: 'speaker', title: 'soundWorkspace.soundSettings', onclick: () => post({type:'openSoundSettings'}) })}{mixer}{windowsSpatial.el}</div>
         {pcEq?.el ?? ''}
       </section>
-      <section class="wp-group" aria-labelledby="advancedBluetoothTitle">
+      <section class="wp-group" aria-labelledby="advancedBluetoothTitle" ref={bluetoothGroup}>
         <h2 class="wp-group__title" id="advancedBluetoothTitle" l:text="settings.bluetoothAudio" />
         {deviceNote}
         <div class="wp-list">{handsFree.row}{latency.row}{micLatency.row}</div>
@@ -163,6 +164,8 @@ export const createAdvancedSettings = (ctx: Ctx): Page => {
   };
   const renderHostControls = () => {
     const d = current();
+    setHidden(bluetoothGroup, !d);
+    if (pcEq) setHidden(pcEq.el, !d);
     if (!d) return;
     const locked = !live(d)?.ready;
     setHidden(deviceNote, !locked);
@@ -179,7 +182,7 @@ export const createAdvancedSettings = (ctx: Ctx): Page => {
   };
   const renderDevice = () => {
     const d = current();
-    if (!d) return;
+    if (!d) { setHidden(deviceAdvanced, true); return; }
     const caps = capsOf(d);
     const st = live(d);
     devicePreferences.render();
@@ -215,5 +218,12 @@ export const createAdvancedSettings = (ctx: Ctx): Page => {
       reportPanel.open = false;
       copyStatus.textContent = '';
     },
-    returnFocus: from => from === 'mixer' ? mixer : null };
+    returnFocus: (from, previousFocus) => {
+      if (from === 'mixer') return mixer;
+      if (from === 'audioMotion' && pcEq && previousFocus === pcEq.routingLink && !pcEq.el.hidden) {
+        pcEq.el.open = true;
+        return pcEq.routingLink;
+      }
+      return null;
+    } };
 };

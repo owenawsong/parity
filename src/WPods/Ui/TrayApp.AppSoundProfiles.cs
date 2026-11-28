@@ -98,6 +98,7 @@ internal sealed partial class TrayApp
                 ApplySpatialRenderPrefs(address);
             }
             SendPcEq(address);
+            UpdatePlaybackFollow();
             SendSpotify();
         }
         finally { _spotifyGate.Release(); }

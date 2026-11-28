@@ -12,7 +12,7 @@ Generic Windows VoIP call events belong to the calling application. The AirPods 
 
 ## Media handoff
 
-Parity snapshots the current playback choices before enabling Spatial Audio. It restores those choices when Hands-Free audio needs the earbuds. It resumes the chosen mode when the same AirPods are still attached, no conflicting capture is active, and the original output choices are back. A change in Windows or the player's output wins. **Stay in Stereo** cancels recovery. Repeated audio initialization failures also stop automatic recovery.
+Parity snapshots the current playback choices before enabling Spatial Audio or PC Equalizer. It restores those choices when Hands-Free audio needs the earbuds. It resumes processing when the same AirPods are attached, no conflicting capture is active, and the original output choices are back. A change in Windows or the player's output wins. **Skip automatic restore** stops recovery for the current session from Overview or Sound. Saved sound profiles are available for later use. Repeated audio initialization failures also stop automatic recovery.
 
 After an unexpected loss of the control channel, Parity gives the same pair up to 25 seconds to reconnect. An explicit Disconnect clears the request. The playback queue holds at most 100 milliseconds of PCM at 48 kHz. If the reader stalls, the queue retains the newest frames and applies a short ramp over the discontinuity. This bounds queue backlog independently of Bluetooth transport latency.
 

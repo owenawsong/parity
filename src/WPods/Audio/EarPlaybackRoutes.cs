@@ -50,7 +50,7 @@ internal static partial class AudioEndpoints
 
     // GSMTC has a player identity but no output device. WASAPI has the actual
     // endpoint and process. Join only identities Windows exposes on both sides.
-    internal static List<PlayerStream> PlayerStreams(ulong address)
+    internal static List<PlayerStream> PlayerStreams(ulong address, bool externalActiveOnly = false)
     {
         List<PlayerStream> result = [];
         if (PairContainer(address) is not Guid pair || pair == Guid.Empty) return result;
@@ -73,7 +73,7 @@ internal static partial class AudioEndpoints
                         var route = SpotifyRoute;
                         bool spatial = route != null && route.Address == address &&
                             device.GetId(out string id) >= 0 && id.Equals(route.Endpoint, StringComparison.OrdinalIgnoreCase);
-                        VisitAudioSessions(device, activeOnly: false, (app, image, active) => result.Add(new(app, image,
+                        VisitAudioSessions(device, activeOnly: externalActiveOnly, (app, image, active) => result.Add(new(app, image,
                             onPair || spatial && (route!.WholeMix || Path.GetFileNameWithoutExtension(image).Equals(route.ProcessName, StringComparison.OrdinalIgnoreCase)), active)));
                     }
                     finally { Marshal.ReleaseComObject(device); }
@@ -133,14 +133,29 @@ internal static partial class AudioEndpoints
         foreach (var stream in streams)
         {
             if (!paused && !stream.Active) continue;
-            if (!string.Equals(stream.AppId, appId, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(stream.Image, appId, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(Path.GetFileName(stream.Image), appId, StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(Path.GetFileNameWithoutExtension(stream.Image), appId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!MatchesIdentity(stream, appId)) continue;
             if (!stream.OnPair) return false;
             found = true;
         }
         return found;
+    }
+
+    private static bool MatchesIdentity(PlayerStream stream, string appId) =>
+        string.Equals(stream.AppId, appId, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(stream.Image, appId, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetFileName(stream.Image), appId, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(Path.GetFileNameWithoutExtension(stream.Image), appId, StringComparison.OrdinalIgnoreCase);
+
+    internal static (string? AppId, bool Ambiguous) FollowPlayer(
+        IReadOnlyList<PlayerStream> streams, IReadOnlyList<MediaPlayerRoute> players)
+    {
+        var playing = players.Where(player => player.Playing).Take(2).ToArray();
+        if (playing.Length != 1) return (null, playing.Length > 1);
+        var appId = playing[0].AppId;
+        if (string.IsNullOrEmpty(appId)) return (null, false);
+        if (players.Count(player => string.Equals(player.AppId, appId, StringComparison.OrdinalIgnoreCase)) > 1 ||
+            streams.Any(stream => stream.Active && !MatchesIdentity(stream, appId))) return (null, true);
+        return (PlaysOnPair(streams, appId, paused: false) ? appId : null, false);
     }
 
     internal static int SelectPairPlayer(IReadOnlyList<PlayerStream> streams, IReadOnlyList<MediaPlayerRoute> players, bool allowPaused)

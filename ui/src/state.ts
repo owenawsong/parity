@@ -117,6 +117,7 @@ export const store = {
   acousticLevel: null as Extract<HostToMain, {type: 'acousticLevel'}> | null,
   acousticCalibration: null as Extract<HostToMain, {type: 'acousticCalibration'}> | null,
   reduceMotion: false,
+  newPair: null as DeviceId | null,
   popupSeparateBatteries: false,
   sidebarOrder: [] as string[],
   autoConnectDevices: [] as DeviceId[],
@@ -342,6 +343,7 @@ const applyDevices = (devices: Device[], attached: DeviceId | null): void => {
   if (store.selected === null || !store.byId.has(store.selected)) {
     store.selected = store.attached ?? devices[0]?.id ?? null;
   }
+  if (store.newPair && !store.byId.has(store.newPair)) store.newPair = null;
   mark(...DEVICE_SECTIONS);
 };
 
@@ -468,6 +470,10 @@ export const apply = (msg: HostToMain): void => {
         previous.defaultOutput?.onPair !== msg.defaultOutput?.onPair ||
         previous.defaultOutput?.silence !== msg.defaultOutput?.silence;
       store.playbackOutput = msg;
+      if (msg.id === store.newPair && msg.defaultOutput?.onPair === true && !msg.defaultOutput.silence) {
+        store.newPair = null;
+        mark('hero');
+      }
       let overviewChanged = false;
       if (msg.id === store.attached) {
         overviewChanged = store.outputAction !== (msg.action ?? 'idle') || store.otherOutput !== msg.otherOutput;

@@ -6,7 +6,7 @@ const duration = 360;
 export function createHeroMotion() {
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const animations = new Set<Animation>();
-  let sceneKey: string | undefined;
+  let previousDevice: string | undefined;
   let previous: Scene | undefined;
   let departing: HTMLElement | undefined;
 
@@ -20,8 +20,8 @@ export function createHeroMotion() {
     if (reduced.matches) stop();
   });
 
-  const play = (element: HTMLElement, frames: Keyframe[], ms: number, delay = 0) => {
-    const animation = element.animate(frames, { duration: ms, delay, easing: ease, fill: 'both' });
+  const play = (element: HTMLElement, frames: Keyframe[], ms: number) => {
+    const animation = element.animate(frames, { duration: ms, easing: ease, fill: 'both' });
     animations.add(animation);
     animation.onfinish = () => {
       animation.cancel();
@@ -34,15 +34,17 @@ export function createHeroMotion() {
     reset() {
       stop();
       previous = undefined;
-      sceneKey = undefined;
+      previousDevice = undefined;
     },
-    prepare(key: string, next: Scene, hero: HTMLElement, visual: HTMLElement, title: HTMLElement, actions: HTMLElement,
+    prepare(device: string, next: Scene, hero: HTMLElement, visual: HTMLElement, title: HTMLElement, actions: HTMLElement,
       offlineArt: HTMLElement | null, directArrival?: HTMLElement) {
-      if (key === sceneKey) return;
+      const sameDevice = device === previousDevice;
+      if (sameDevice && next === previous) return;
       const from = previous;
       previous = next;
-      sceneKey = key;
-      if (!from || reduced.matches || document.hidden || !hero.isConnected ||
+      previousDevice = device;
+      if (sameDevice && (from === 'nearby' || from === 'connecting') && (next === 'nearby' || next === 'connecting')) return;
+      if (!from || !sameDevice || reduced.matches || document.hidden || !hero.isConnected ||
           document.body.classList.contains('is-hidden')) {
         stop();
         return;
@@ -54,12 +56,14 @@ export function createHeroMotion() {
       const direct = directArrival && next === 'connected' && (from === 'nearby' || from === 'connecting');
       const settling = direct || (from === 'revealing' && next === 'connected');
       const exitVisual = wasShowingVisual && (settling || next === 'disconnected' || next === 'failed');
-      const outgoing = exitVisual ? document.createElement('div') : null;
+      const exitOffline = (from === 'disconnected' || from === 'failed') && (next === 'nearby' || next === 'connecting') &&
+        offlineArt && !offlineArt.hidden;
+      const outgoing = exitVisual || exitOffline ? document.createElement('div') : null;
       if (outgoing) {
         outgoing.className = 'wp-hero__motion-layer';
         outgoing.inert = true;
         outgoing.setAttribute('aria-hidden', 'true');
-        for (const child of visual.children) {
+        for (const child of exitOffline && offlineArt ? [offlineArt] : visual.children) {
           if (child.hasAttribute('hidden')) continue;
           const style = getComputedStyle(child);
           if (style.visibility === 'hidden' || Number(style.opacity) <= .02) continue;
@@ -94,8 +98,8 @@ export function createHeroMotion() {
           hero.append(outgoing);
           departing = outgoing;
           const exit = play(outgoing, [
-            { opacity: 1 }, { opacity: 0 },
-          ], direct ? 110 : settling ? 190 : 120);
+            { opacity: 1 }, { opacity: .82, offset: .35 }, { opacity: 0 },
+          ], direct ? 140 : settling ? 190 : 175);
           exit.addEventListener('finish', () => {
             outgoing.remove();
             if (departing === outgoing) departing = undefined;
@@ -103,15 +107,15 @@ export function createHeroMotion() {
         }
         if ((next === 'disconnected' || next === 'failed') && from !== 'disconnected' && from !== 'failed' &&
             offlineArt && !offlineArt.hidden) {
-          play(offlineArt, [{ opacity: 0 }, { opacity: 1 }], 190, outgoing?.childElementCount ? 120 : 0);
+          play(offlineArt, [{ opacity: .18 }, { opacity: 1 }], 190);
         }
         if (direct && !directArrival.hidden) {
-          play(directArrival, [{ opacity: 0 }, { opacity: 1 }], 155, outgoing?.childElementCount ? 45 : 0);
+          play(directArrival, [{ opacity: .18 }, { opacity: 1 }], 155);
         } else if ((!wasShowingVisual || exitVisual) && !visual.hidden) {
           const onFilm = visual.classList.contains('wp-hero__visual--film');
           const enter = onFilm || settling ? 'none' : 'translateY(8px)';
-          play(visual, [{ opacity: 0, transform: enter },
-            { opacity: 1, transform: 'none' }], 255, exitVisual && !settling ? 65 : 0);
+          play(visual, [{ opacity: .3, transform: enter },
+            { opacity: 1, transform: 'none' }], 210);
         }
         if (titleBefore.height && titleAfter.height) {
           const dx = titleBefore.left + titleBefore.width / 2 - titleAfter.left - titleAfter.width / 2;
@@ -129,12 +133,11 @@ export function createHeroMotion() {
             play(actions, [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }], duration);
           }
         }
-        const delay = outgoing ? 95 : 0;
         if (hint && !hint.hidden) {
-          play(hint, [{ opacity: 0, transform: 'translateY(7px)' }, { opacity: 1, transform: 'none' }], 215, delay);
+          play(hint, [{ opacity: .45, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], 170);
         }
         if (status && next !== 'revealing' && !status.classList.contains('wp-sr')) {
-          play(status, [{ opacity: 0, transform: 'translateY(4px)' }, { opacity: 1, transform: 'none' }], 190);
+          play(status, [{ opacity: .65, transform: 'translateY(2px)' }, { opacity: 1, transform: 'none' }], 150);
         }
       };
     },

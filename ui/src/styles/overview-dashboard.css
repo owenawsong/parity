@@ -177,7 +177,7 @@ html:not([data-presentation='tray']) .wp-device-home .wp-hero:is(.wp-hero--disco
   text-wrap: balance;
 }
 html:not([data-presentation='tray']) .wp-device-home .wp-hero:is(.wp-hero--discovery, :has(> .wp-nearby-levels:not([hidden]))) .wp-hero__hint { grid-row: 5; }
-.wp-output-route {
+:is(.wp-output-route, .wp-follow-route) {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   align-items: center;
@@ -185,12 +185,20 @@ html:not([data-presentation='tray']) .wp-device-home .wp-hero:is(.wp-hero--disco
   padding: 10px 4px;
   border-bottom: 1px solid var(--console-line);
 }
-.wp-output-route[hidden] { display: none; }
-.wp-output-route > .wp-icon { width: 16px; height: 16px; color: var(--text-secondary); }
+:is(.wp-output-route, .wp-follow-route)[hidden] { display: none; }
+:is(.wp-output-route, .wp-follow-route) > .wp-icon { width: 16px; height: 16px; color: var(--text-secondary); }
 .wp-output-route__device { display: grid; gap: 2px; overflow-wrap: anywhere; }
 .wp-output-route__device span { font-size: 12px; color: var(--text-secondary); }
 .wp-output-route__device strong { font-size: 13px; font-weight: 600; }
-.wp-output-route .wp-link { padding: 6px; }
+:is(.wp-output-route, .wp-follow-route) .wp-link { padding: 6px; }
+.wp-output-route .wp-link[aria-disabled='true'] { color: var(--text-secondary); cursor: default; text-decoration: none; }
+.wp-output-route--recovery .wp-output-route__device span { line-height: 1.45; }
+.wp-follow-route { margin-top: 8px; border-bottom: 0; }
+.wp-follow-route .wp-output-route__device span { line-height: 1.45; }
+@media (max-width: 460px) {
+  .wp-output-route--recovery { grid-template-columns: 18px minmax(0, 1fr); row-gap: 4px; }
+  .wp-output-route--recovery .wp-link { grid-column: 2; justify-self: start; padding-inline: 0; }
+}
 
 /* At tray width the name and primary action share a line in every state. */
 html[data-presentation='tray'] .wp-device-home .wp-hero,
@@ -228,3 +236,4 @@ html[data-presentation='tray'] .wp-output-route__device strong {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+html[data-presentation='tray'] .wp-output-route--recovery .wp-output-route__device strong { white-space: normal; }

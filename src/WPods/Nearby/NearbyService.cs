@@ -243,12 +243,14 @@ public sealed partial class NearbyService : IDisposable
         }
         try
         {
-            int hr = await Task.Run(() =>
+            int? hr = await Task.Run<int?>(() =>
             {
                 if (!RequestIsCurrent()) throw new TaskCanceledException();
+                lock (_lock)
+                    if (pair.LinkUp) return null;
                 return NearbyNative.wpn_bt_connect_audio(address);
             }, cancel.Token).ConfigureAwait(false);
-            Log.Info("nearby", $"connect {Mac.Format(address)}: connect audio hr=0x{hr:X8}");
+            if (hr.HasValue) Log.Info("nearby", $"connect {Mac.Format(address)}: connect audio hr=0x{hr:X8}");
             await link.Task.WaitAsync(cancel.Token).ConfigureAwait(false);
             Log.Info("nearby", $"connect {Mac.Format(address)}: link up, attaching");
             await _connections.ConnectAsync(address, RequestIsCurrent, cancel.Token).ConfigureAwait(false);

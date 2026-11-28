@@ -13,6 +13,7 @@
 .wp-mic-transport .wp-btn { border-radius: 20px; padding-inline: 13px; min-height: 32px; }
 .wp-mic-transport .wp-btn { transition: background-color 140ms ease-out, transform 140ms ease-out; }
 .wp-mic-transport .wp-btn:active:enabled { transform: scale(.97); }
+.wp-mic-transport .wp-btn:disabled { background: var(--fill-control); color: var(--text-secondary); cursor: default; }
 .wp-mic-level-track {
   overflow: hidden; height: 7px; border-radius: 8px;
   background: color-mix(in srgb, var(--text-secondary) 19%, transparent);
@@ -99,7 +100,7 @@
   border-block-start: 1px solid var(--pairside-line);
   padding-block-start: 13px;
 }
-.wp-mic-sample-footer .wp-mic-check__status { flex: 1 1 135px; min-width: 0; line-height: 1.4; }
+.wp-mic-sample-footer .wp-mic-check__status { flex: 1 1 135px; min-width: 0; line-height: 1.4; hyphens: none; }
 .wp-mic-sample:not([hidden]) { animation: wp-mic-sample-arrive 180ms ease-out; }
 @keyframes wp-mic-sample-arrive {
   from { opacity: 0; transform: translateY(3px); }
@@ -108,6 +109,7 @@
 .wp-mic-sample .wp-mic-check__wave { height: 44px; padding: 0 3px; background: transparent; gap: 2px; }
 .wp-mic-check[data-check='ready'] .wp-mic-check__wave i { background: var(--text-primary); }
 .wp-mic-sample .wp-scope-time { display: flex; justify-content: space-between; color: var(--text-secondary); font-size: 10px; font-variant-numeric: tabular-nums; direction: ltr; }
+.wp-mic-recorded-with { margin: 7px 0 0; color: var(--text-secondary); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .wp-mic-setup .wp-input-setting fieldset { margin-block-start: 8px; }
 .wp-mic-tools { overflow: clip; }
 .wp-mic-tools > .wp-row { min-height: 44px; padding-inline: 15px; background: transparent; border: 0; }

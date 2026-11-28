@@ -90,6 +90,38 @@ Check(AudioEndpoints.SelectPairPlayer([split[0], split[0] with { OnPair = false 
     "A player with conflicting active outputs was treated as safe to control.");
 Console.WriteLine("Passed player routing for head gestures and in-ear playback, including ambiguous and paused sessions.");
 
+Check(AudioEndpoints.FollowPlayer([split[0]], [music, browser with { Playing = false }]) == ("Spotify", false),
+    "The single identified player on AirPods did not qualify.");
+Check(AudioEndpoints.FollowPlayer([split[0]], [paused]) == (null, false), "A paused app qualified for automatic switching.");
+Check(AudioEndpoints.FollowPlayer([split[0] with { OnPair = false }], [music]) == (null, false),
+    "An app on the wrong endpoint qualified for automatic switching.");
+Check(AudioEndpoints.FollowPlayer([split[0]], [music, browser]) == (null, true),
+    "An unidentified competing player was ignored.");
+Check(AudioEndpoints.FollowPlayer([split[0]], [music, paused]) == (null, true),
+    "Two media sessions with one app identity were treated as a single source.");
+Check(AudioEndpoints.FollowPlayer(split, [music]) == (null, true),
+    "An active audio stream without a media session was ignored.");
+
+var follow = new PlaybackFollowChoice();
+Check(!follow.ShouldApply("spotify", 0) && !follow.ShouldApply("spotify", 1000) && follow.ShouldApply("spotify", 2000),
+    "A profile was applied without stable playback.");
+Check(!follow.ShouldApply(null, 4000) && !follow.ShouldApply("spotify", 6000) && !follow.ShouldApply("spotify", 8000),
+    "A transient gap caused a repeat route change.");
+Check(!follow.ShouldApply("appleMusic", 9000) && !follow.ShouldApply("spotify", 9400) &&
+    !follow.ShouldApply("spotify", 11400), "A brief competing app made the previous route restart.");
+Check(!follow.ShouldApply("appleMusic", 12000) && follow.ShouldApply("appleMusic", 14000),
+    "A newly stable source did not trigger a change.");
+follow.Reset();
+Check(!follow.ShouldApply("appleMusic", 15000) && follow.ShouldApply("appleMusic", 17000),
+    "An explicit resume did not permit reapplying the current source.");
+Console.WriteLine("Passed automatic playback matching, conflict handling, and debounce.");
+var inheritedOutput = new SpotifyRouting.Saved("sink", null, null);
+Check(SpotifyRouting.UsesPairOutput("pair", "PAIR", inheritedOutput), "An unchanged AirPods default was rejected.");
+Check(!SpotifyRouting.UsesPairOutput("pair", "speakers", inheritedOutput),
+    "Automatic routing tried to take over after the default output changed.");
+Check(!SpotifyRouting.UsesPairOutput("pair", "pair", inheritedOutput with { Console = "explicit-speakers" }),
+    "Automatic routing tried to override an explicit app output.");
+
 if (args.Contains("--windows-routes"))
 {
     var routes = AudioEndpoints.ReadDefaults();

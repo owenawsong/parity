@@ -235,6 +235,23 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   };
   const el = (
     <div class="wp-page wp-preferences wp-preferences--stack wp-audio-motion wp-audio-workspace">
+      <section class="wp-group" aria-labelledby="sound-output-title" ref={routeGroup} hidden>
+        <div class="wp-sound-output">
+          <Icon name="speaker" />
+          <div class="wp-sound-output__details" role="status">
+            <h2 id="sound-output-title" l:text="home.windowsOutput" />
+            <strong ref={routeName} />
+          </div>
+          <button type="button" class="wp-link wp-focusable" ref={routeAction} onclick={() => {
+            const pair = current();
+            if (pair?.conn !== 'connected') return;
+            const notice = playbackNotice(pair.id);
+            if (!notice || notice.switching) return;
+            if (notice.usePair) post({ type: 'usePairOutput', id: pair.id });
+            else post({ type: 'openSoundSettings' });
+          }} />
+        </div>
+      </section>
       <section class="wp-group wp-eq-section" ref={eqGroup} id="sound-equalizer" tabindex="-1">
         <div class="wp-list wp-eq-card">
           <header class="wp-sound-eq-head">
@@ -272,22 +289,6 @@ export const createAudioMotion = (ctx: Ctx): Page => {
               commit();
             }} />
           </div>
-        </div>
-      </section>
-      <section class="wp-group" aria-labelledby="sound-output-title" ref={routeGroup} hidden>
-        <div class="wp-sound-output">
-          <div class="wp-sound-output__details" role="status">
-            <h2 id="sound-output-title" l:text="home.windowsOutput" />
-            <strong ref={routeName} />
-          </div>
-          <button type="button" class="wp-link wp-focusable" ref={routeAction} onclick={() => {
-            const pair = current();
-            if (pair?.conn !== 'connected') return;
-            const notice = playbackNotice(pair.id);
-            if (!notice || notice.switching) return;
-            if (notice.usePair) post({ type: 'usePairOutput', id: pair.id });
-            else post({ type: 'openSoundSettings' });
-          }} />
         </div>
       </section>
       <details class="wp-room wp-spatial-room wp-tool-details" ref={spatialPanel} ontoggle={syncSpatial}>
@@ -333,9 +334,13 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   const renderOutput = () => {
     const pair = current();
     const notice = playbackNotice(pair?.conn === 'connected' ? pair.id : null);
+    if (!notice && routeGroup.contains(document.activeElement)) {
+      const next = eqGroup.hidden ? spatialPanel.firstElementChild : eqGroup;
+      if (next instanceof HTMLElement) next.focus({ preventScroll: true });
+    }
     setHidden(routeGroup, !notice);
     setText(routeName, notice?.text ?? '');
-    setDisabled(routeAction, notice?.switching === true);
+    setAttr(routeAction, 'aria-disabled', notice?.switching ? 'true' : null);
     setText(routeAction, notice?.action ?? '');
   };
 
@@ -442,7 +447,7 @@ export const createAudioMotion = (ctx: Ctx): Page => {
       features: render,
       equalizer: renderEqualizer,
       outputRoute: () => { renderOutput(); renderSpatial(); level.render(); },
-      spotifySpatial: renderSpatial,
+      spotifySpatial: () => { renderOutput(); renderSpatial(); },
       nowPlaying: renderSpatial,
       spotifyPose: spatial.paintPose,
       spotifyLevels: spatial.paintLevels,

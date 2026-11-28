@@ -91,6 +91,14 @@ export const createSpotifySpatial = (soundCheck: HTMLElement) => {
       if (d && source && live(d)?.ready) post({ type: 'rememberAppSound', id: d.id, name: source, value });
     },
   });
+  const follow = createSwitchRow({
+    id: 'room-follow-playback', title: 'follow.title', desc: null,
+    onChange: value => {
+      const d = current();
+      if (d && live(d)?.ready) post({ type: 'setPlaybackFollow', id: d.id, value });
+    },
+  });
+  setAttr(follow.input, 'aria-describedby', follow.desc.id);
   const widths = { narrow: 20, standard: 30, wide: 55 } as const;
   const spacing = createSegmented<keyof typeof widths>({
     name: 'speakerSpacing', legend: 'room.spacing',
@@ -148,7 +156,7 @@ export const createSpotifySpatial = (soundCheck: HTMLElement) => {
           <button class="wp-btn wp-btn--subtle" type="button" ref={cancelResume} hidden l:text="room.cancelResume"
             onclick={() => {
               const id = current()?.id;
-              if (id && store.spotifySpatial?.id === id) post({ type: 'spotifySpatialMode', id, name: 'stereo' });
+              if (id && store.spotifySpatial?.id === id) post({ type: 'cancelPlaybackRecovery', id });
             }} />
         </div>
       </div>
@@ -192,6 +200,7 @@ export const createSpotifySpatial = (soundCheck: HTMLElement) => {
             if (d && name && live(d)?.ready) post({ type: 'recallAppSound', id: d.id, name });
           }} />
         </div>
+        <div class="wp-room__remember">{follow.row}</div>
         <div class="wp-room__paths">
           <ul ref={routes} l:aria-label="room.activeStreams" />
           <p ref={pathsHint} hidden />
@@ -298,6 +307,11 @@ export const createSpotifySpatial = (soundCheck: HTMLElement) => {
     const saved = data?.profileId === d?.id && data?.rememberedSources?.includes(app) === true;
     setChecked(remember.input, saved);
     setDisabled(remember.input, !ready || starting || (!saved && (data?.rememberedSources?.length ?? 0) >= 24));
+    const followEnabled = data?.profileId === d?.id && data?.followEnabled === true;
+    const canFollow = data?.profileId === d?.id && (data?.rememberedSources ?? []).some(name => name !== 'windowsMix');
+    setChecked(follow.input, followEnabled);
+    setDisabled(follow.input, !ready || (!followEnabled && !canFollow));
+    setText(follow.desc, t(canFollow ? 'follow.hint' : 'follow.noProfiles'));
     const wantsRoute = data?.savedMode === 'fixed' || data?.savedMode === 'tracked' || data?.savedEqualizer === true;
     const canRecall = !!ready && saved && !resumeMode && wantsRoute && (!relevant || !data?.routed ||
       data.savedMode !== mode || data.savedEqualizer !== data.pcEqEnabled);
@@ -360,7 +374,8 @@ export const createSpotifySpatial = (soundCheck: HTMLElement) => {
     const showOutputAction = ready && !pairIsDefault &&
       (state === 'usePairDefault' || (state === 'outputChanged' && app === 'windowsMix'));
     const canSwitchOutput = showOutputAction && !!store.otherOutput && store.outputAction !== 'settings';
-    setText(status, t(starting ? 'spotify.starting' : resumeMode ? `spotify.${data?.resumeReason ?? 'callPaused'}` : !ready ? 'audioMotion.connect' : state === 'playing' ? playing :
+    setText(status, t(starting ? 'spotify.starting' : resumeMode ? data?.resumeReason === 'reconnectingAudio'
+      ? 'room.reconnectRecoveryDetail' : 'room.callRecoveryDetail' : !ready ? 'audioMotion.connect' : state === 'playing' ? playing :
       state === 'idle' ? app === 'windowsMix' ? mixHint : 'room.stereo' :
       state === 'usePairDefault' && pairIsDefault ? mixHint :
       state === 'waiting' && bypass ? 'room.directWaiting' :

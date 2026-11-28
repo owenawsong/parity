@@ -1,6 +1,6 @@
 // Device overview, live listening controls, and model-specific tools.
 import { createNowPlaying } from '../components/nowPlaying';
-import { playbackNotice } from '../components/playbackNotice';
+import { playbackNotice, playbackRecovery } from '../components/playbackNotice';
 import { createActivityChart } from '../components/activityChart';
 import { CASE_BROADCAST_FRESH_MS, createBatteries } from '../components/batteryReadings';
 import { createBusy } from '../components/common';
@@ -70,6 +70,8 @@ export const createHome = (ctx: Ctx): Page => {
   let offlineArtwork!: HTMLDivElement;
   let offlinePosterFrame!: HTMLSpanElement;
   const offlinePoster = new Image();
+  const warmWaitingPoster = new Image();
+  warmWaitingPoster.onload = () => ctx.update('hero');
   offlinePoster.alt = '';
   const offlineBuds = document.createElement('div');
   offlineBuds.className = 'wp-offline-buds';
@@ -134,18 +136,45 @@ export const createHome = (ctx: Ctx): Page => {
   let dashboard!: HTMLDivElement;
   let playerDevice: DeviceId | null = null;
   let outputRow!: HTMLDivElement;
+  let outputTitle!: HTMLSpanElement;
   let outputName!: HTMLElement;
+  let outputDetail!: HTMLSpanElement;
   let outputButton!: HTMLButtonElement;
+  let followRow!: HTMLDivElement;
+  let followLabel!: HTMLSpanElement;
+  let followButton!: HTMLButtonElement;
   let outputDevice: DeviceId | null = null;
   const renderOutput = (): void => {
-    const notice = playbackNotice(outputDevice === current()?.id ? outputDevice : null);
-    if (!notice && outputRow.contains(document.activeElement)) {
+    const id = current()?.id ?? null;
+    const recovery = playbackRecovery(id);
+    const notice = recovery ? null : playbackNotice(outputDevice === id ? outputDevice : null);
+    if (!notice && !recovery && outputRow.contains(document.activeElement)) {
       (actions.hidden ? menu.title : action).focus({ preventScroll: true });
     }
-    setText(outputName, notice?.text ?? '');
-    setText(outputButton, notice?.action ?? '');
-    setDisabled(outputButton, notice?.switching === true);
-    setHidden(outputRow, !notice);
+    setClass(outputRow, 'wp-output-route--recovery', !!recovery);
+    setHidden(outputTitle, !!recovery);
+    setText(outputName, recovery?.title ?? notice?.text ?? '');
+    setHidden(outputDetail, !recovery);
+    setText(outputDetail, recovery?.detail ?? '');
+    setText(outputButton, recovery ? t('room.cancelResume') : notice?.action ?? '');
+    setAttr(outputButton, 'aria-disabled', notice?.switching ? 'true' : null);
+    setHidden(outputRow, !notice && !recovery);
+    const sound = store.spotifySpatial;
+    const following = outputDevice === id && !!id && sound?.profileId === id && sound.followEnabled;
+    const showFollow = !!following && !notice && !recovery && document.documentElement.dataset.presentation !== 'tray';
+    const state = sound?.followState ?? 'waiting';
+    const name = sound?.apps?.find(app => app.key === sound.source)?.name;
+    const mode = t(sound?.mode === 'fixed' ? 'spatial.fixed' : sound?.mode === 'tracked' ? 'spatial.tracked' : 'spatial.stereo');
+    const description = state === 'active' && name
+      ? t('follow.applied', { app: name, mode: sound?.pcEqEnabled
+        ? sound.mode === 'stereo' ? t('follow.eq') : t('follow.withEq', { mode }) : mode })
+      : t(sound?.followAvailable === false ? 'follow.noProfiles' : state === 'active' ? 'follow.waiting' : `follow.${state}`);
+    setText(followLabel, description);
+    setText(followButton, t(state === 'manual' ? 'follow.resume' : 'follow.pause'));
+    if (!showFollow && followRow.contains(document.activeElement)) {
+      (outputRow.hidden ? actions.hidden ? menu.title : action : outputButton).focus({ preventScroll: true });
+    }
+    setHidden(followRow, !showFollow);
   };
   const activity = createActivityChart(
     () => playerDevice !== null && playerDevice === current()?.id,
@@ -297,7 +326,7 @@ export const createHome = (ctx: Ctx): Page => {
             ref={action}
             onclick={() => {
               if (store.desktopOnly) {
-                post({ type: 'openBluetoothSettings' });
+                post({ type: store.newPair !== null && store.newPair === current()?.id ? 'openSoundSettings' : 'openBluetoothSettings' });
                 return;
               }
               const d = current();
@@ -325,11 +354,17 @@ export const createHome = (ctx: Ctx): Page => {
       <div class="wp-output-route" ref={outputRow} hidden>
         <Icon name="speaker" />
         <div class="wp-output-route__device" role="status">
-          <span l:text="home.windowsOutput" />
+          <span l:text="home.windowsOutput" ref={outputTitle} />
           <strong ref={outputName} />
+          <span ref={outputDetail} hidden />
         </div>
         <button type="button" class="wp-link wp-focusable" ref={outputButton}
           onclick={() => {
+            const id = current()?.id ?? null;
+            if (id && playbackRecovery(id)) {
+              post({ type: 'cancelPlaybackRecovery', id });
+              return;
+            }
             if (!outputDevice || current()?.id !== outputDevice) return;
             const notice = playbackNotice(outputDevice);
             if (!notice || notice.switching) return;
@@ -358,6 +393,19 @@ export const createHome = (ctx: Ctx): Page => {
       <div class="wp-overview-dashboard" ref={dashboard} hidden>
         {nowPlaying.el}
       </div>
+      <div class="wp-follow-route" ref={followRow} hidden>
+        <Icon name="adjustments" />
+        <div class="wp-output-route__device">
+          <strong l:text="follow.title" />
+          <span ref={followLabel} />
+        </div>
+        <button type="button" class="wp-link wp-focusable" ref={followButton} onclick={() => {
+          const id = current()?.id;
+          const data = store.spotifySpatial;
+          if (id && outputDevice === id && data?.profileId === id && data.followEnabled)
+            post({ type: 'holdPlaybackFollow', id, value: data.followState !== 'manual' });
+        }} />
+      </div>
       {activity.el}
     </div>
   ) as HTMLDivElement;
@@ -376,7 +424,7 @@ export const createHome = (ctx: Ctx): Page => {
           lastNearby = null;
           lostNearbyTimer = undefined;
           ctx.update('hero');
-        }, 800);
+        }, currentDevice.caseOpen === false ? 180 : 420);
       }
     } else {
       clearTimeout(lostNearbyTimer);
@@ -384,7 +432,8 @@ export const createHome = (ctx: Ctx): Page => {
       lastNearby = currentDevice.conn === 'elsewhere' ? currentDevice : null;
     }
     const d = lastNearby ?? currentDevice;
-    const conn = d.conn;
+    const newlyPaired = store.newPair === d.id;
+    const conn = store.desktopOnly && newlyPaired ? 'notConnected' : d.conn;
     const failed = conn === 'attachFailed';
     const offline = conn === 'notConnected' || conn === 'available' || failed;
     const nearby = conn === 'elsewhere';
@@ -395,21 +444,19 @@ export const createHome = (ctx: Ctx): Page => {
     const artworkKey = finishArtworkKey(d.model, finish);
     const deviceArt = hardwareArt(d.model, false, finish);
     const hasBuds = Boolean(deviceArt?.left && deviceArt.right);
-    setHidden(offlineBuds, !hasBuds);
-    setAttr(offlineLeft, 'src', offline ? deviceArt?.left ?? null : null);
-    setAttr(offlineRight, 'src', offline ? deviceArt?.right ?? null : null);
     const knownPosters = AIRPODS_HOME_POSTERS;
     const offlineSource = offline && !hasBuds
       ? deviceArt?.headphone ?? (knownPosters && Object.hasOwn(knownPosters, d.model) ? knownPosters[d.model] : null)
       : null;
-    setHidden(offlinePosterFrame, !offlineSource);
-    setClass(offlinePosterFrame, 'wp-offline-poster--pair', d.art !== 'max');
-    setAttr(offlinePoster, 'src', offlineSource);
     const ready = connected && st?.ready === true;
     const fullWindow = document.documentElement.dataset.presentation !== 'tray';
     const showRecovery = isPairside && fullWindow && failed && !store.desktopOnly;
     const canAnimate = !reducedMotion.matches && !document.hidden && !document.body.classList.contains('is-hidden');
     const { waiting: waitingAssets, success } = overviewMotion(artworkKey);
+    if (waitingAssets && (offline || nearby || conn === 'connecting')) {
+      setAttr(warmWaitingPoster, 'src', waitingAssets.poster);
+      if (offline && canAnimate) waitingMotion.warm(waitingAssets);
+    }
     const headphones = d.art === 'max';
     const clip = headphones ? null : success;
     const alignedMotion = pro3 && (!waitingAssets || waitingAssets.aligned === true);
@@ -435,21 +482,29 @@ export const createHome = (ctx: Ctx): Page => {
     const revealing = celebrating === d.id;
     const playingWait = (nearby || waiting) && !revealing && canAnimate;
     const hardware = connected ? deviceArt : null;
-    const waitingPoster = nearby || waiting || revealing ? waitingAssets?.poster : undefined;
+    const waitingPoster = (nearby || waiting || revealing) && warmWaitingPoster.naturalWidth &&
+      warmWaitingPoster.getAttribute('src') === waitingAssets?.poster ? waitingAssets?.poster : undefined;
     const posters = AIRPODS_HOME_POSTERS;
     const showDevice = connected && !waiting && !revealing;
     const closedCase = !offline && !showDevice
-      ? waitingPoster ?? waitingAssets?.poster ?? deviceArt?.case ?? deviceArt?.headphone
+      ? waitingPoster ?? deviceArt?.case ?? deviceArt?.headphone
       : null;
-    if (conn === 'connecting') cancelDevice = d.id;
+    const cancellable = conn === 'connecting' && d.connectCancelable !== false;
+    if (cancellable) cancelDevice = d.id;
     else if (!connected || showDevice || cancelDevice !== d.id) cancelDevice = null;
     const carryCancel = connected && !showDevice && cancelDevice === d.id;
     const lifting = revealing && !connection.el.hidden;
     const scene = revealing && !lifting && carryCancel ? 'connecting' : revealing ? 'revealing' : waiting ? 'connecting' :
       showDevice ? 'connected' : nearby ? 'nearby' :
       conn === 'attachFailed' ? 'failed' : 'disconnected';
-    const animate = heroMotion.prepare(`${d.id}:${scene}`, scene, hero, heroVisual, menu.title, actions, offlineArtwork,
+    const animate = heroMotion.prepare(d.id, scene, hero, heroVisual, menu.title, actions, offlineArtwork,
       !clip ? batteries.el : undefined);
+    setHidden(offlineBuds, !hasBuds);
+    setAttr(offlineLeft, 'src', offline ? deviceArt?.left ?? null : null);
+    setAttr(offlineRight, 'src', offline ? deviceArt?.right ?? null : null);
+    setHidden(offlinePosterFrame, !offlineSource);
+    setClass(offlinePosterFrame, 'wp-offline-poster--pair', d.art !== 'max');
+    setAttr(offlinePoster, 'src', offlineSource);
     setHidden(offlineArtwork, !offline);
     if (switched || !revealing) connection.reset();
     if (switched || (!playingWait && !revealing)) waitingMotion.reset();
@@ -479,15 +534,16 @@ export const createHome = (ctx: Ctx): Page => {
     const usePoster = !offline && !closedCase && !hardware;
     const modelPoster = usePoster && posters && Object.hasOwn(posters, d.model) ? posters[d.model] : null;
     const poster = closedCase ?? modelPoster;
-    const onFilm = closedCase && waitingPoster === closedCase;
-    const nextModel = onFilm ? `opening:${artworkKey}` : closedCase ? `waiting:${artworkKey}` : modelPoster ? d.model : d.art;
+    const onFilm = !!waitingAssets && (nearby || waiting || revealing);
+    const matchingPoster = waitingPoster && waitingPoster === closedCase;
+    const nextModel = matchingPoster ? `opening:${artworkKey}` : closedCase ? `waiting:${artworkKey}` : modelPoster ? d.model : d.art;
     if (nextModel !== artModel) {
       artModel = nextModel;
       let next: HTMLImageElement | SVGSVGElement;
       if (poster) {
         next = document.createElement('img');
         next.className = 'wp-hero__art wp-hero__art--poster';
-        if (onFilm) next.classList.add('wp-connect-wait');
+        if (matchingPoster) next.classList.add('wp-connect-wait');
         else if (closedCase) next.classList.add('wp-hero__art--closed');
         next.src = poster;
         next.alt = '';
@@ -497,18 +553,19 @@ export const createHome = (ctx: Ctx): Page => {
       art.replaceWith(next);
       art = next;
     }
-    const showArt = Boolean(poster) || (showDevice && !hardware);
+    const showArt = Boolean(poster) || (showDevice && !hardware) || nearby || waiting;
     setHidden(art, !showArt);
     if (!poster) setAttr(art, 'aria-label', t(`art.${d.art}`));
 
     setAttr(status, 'class', `wp-status wp-status--${STATUS_KIND[waiting ? 'connecting' : conn]}`);
-    setClass(status, 'wp-sr', conn === 'notConnected' || showDevice || showRecovery);
+    setClass(status, 'wp-sr', (!newlyPaired && conn === 'notConnected') || showDevice || showRecovery);
     setText(hardwareModel, d.model);
     setHidden(hardwareModel, !(showDevice || conn === 'notConnected' || showRecovery) || d.name.trim().toLowerCase() === d.model.trim().toLowerCase());
     setText(
       statusText,
       (waiting && connected) || carryCancel ? t('status.connecting')
         : connected ? t('status.connectedModel', { model: d.model })
+        : newlyPaired && !waiting && !failed ? t('pair.detected')
         : nearby ? t('status.nearby')
         : failed && isPairside && !store.desktopOnly ? t('home.controlsFailed') : t(`status.${conn}`),
     );
@@ -520,8 +577,7 @@ export const createHome = (ctx: Ctx): Page => {
     const now = Date.now();
     const freshFor = (seenAt: number | undefined): number => seenAt && seenAt <= now ?
       Math.max(0, CASE_BROADCAST_FRESH_MS - (now - seenAt)) : 0;
-    const budRemaining = single ? 0 : freshFor(docked?.seenAt);
-    const caseRemaining = !single && broadcast?.source === 'case' ? freshFor(broadcast.seenAt) : 0;
+    const budRemaining = !single && (connected || nearby) ? freshFor(docked?.seenAt) : 0;
     const caseBuds = budRemaining ? docked : undefined;
     const outsideCase = (side: Side) => st?.ear[side] === 'inEar' || st?.ear[side] === 'out';
     const connectedCaseBuds = caseBuds && {
@@ -529,8 +585,7 @@ export const createHome = (ctx: Ctx): Page => {
       left: outsideCase('left') ? null : caseBuds.left,
       right: outsideCase('right') ? null : caseBuds.right,
     };
-    const refreshAfter = Math.min(budRemaining || Infinity, caseRemaining || Infinity);
-    if (Number.isFinite(refreshAfter)) caseReadingExpiry = window.setTimeout(() => ctx.update('hero'), refreshAfter);
+    if (budRemaining) caseReadingExpiry = window.setTimeout(() => ctx.update('hero'), budRemaining);
     const any = batteries.update(
       bat,
       { left: earText(st, 'left'), right: earText(st, 'right') },
@@ -551,11 +606,12 @@ export const createHome = (ctx: Ctx): Page => {
     setClass(heroVisual, 'wp-hero__visual--revealing', revealing);
     setClass(heroVisual, 'wp-hero__visual--settled', showDevice);
     setClass(hero, 'wp-hero--discovery', nearby || waiting || revealing);
-    if (fullWindow && (nearby || offline && (caseBuds || caseRemaining))) {
-      const anyNearby = nearbyLevels.update(nearby ? d.batteries : null, { left: '', right: '' }, null,
+    if (fullWindow && nearby) {
+      const anyNearby = nearbyLevels.update(d.batteries, { left: '', right: '' }, null,
         (broadcast || currentDevice.rememberedCase) && !single ? d.id : undefined, broadcast, currentDevice.rememberedCase, caseBuds);
       setHidden(nearbyLevels.el, !anyNearby);
     } else {
+      if (nearbyLevels.el.contains(document.activeElement)) menu.title.focus({ preventScroll: true });
       nearbyLevels.pause();
       setHidden(nearbyLevels.el, true);
     }
@@ -565,19 +621,21 @@ export const createHome = (ctx: Ctx): Page => {
     setClass(hero, 'wp-hero--controls', showDevice);
     if (deviceControls.inert === showDevice) deviceControls.inert = !showDevice;
 
-    const showWakeHint = conn === 'notConnected' && d.hasKeys;
+    const firstConnect = newlyPaired && !connected && !waiting && !failed;
+    const showWakeHint = conn === 'notConnected' && d.hasKeys && !firstConnect;
     setClass(keysHint, 'wp-hero__hint--wake', showWakeHint);
-    setText(hintText, t(store.desktopOnly ? 'setup.desktopOnly'
+    setText(hintText, t(store.desktopOnly ? newlyPaired ? 'pair.useWindowsOutput' : 'setup.desktopOnly'
+      : firstConnect ? 'pair.connectNext'
       : showWakeHint ? d.art === 'max' ? 'home.hintMax' : 'home.hintBuds' : 'home.keysHint'));
-    setHidden(keysHint, !store.desktopOnly && (failed || (!showWakeHint && (d.hasKeys || connected))));
+    setHidden(keysHint, !store.desktopOnly && !firstConnect && (failed || (!showWakeHint && (d.hasKeys || connected))));
 
     setClass(hero, 'wp-hero--lift-playing', lifting);
     const act =
-      store.desktopOnly ? (['empty.openBluetooth', 'secondary'] as const)
+      store.desktopOnly ? (newlyPaired ? ['soundWorkspace.soundSettings', 'primary'] as const : ['empty.openBluetooth', 'secondary'] as const)
         : carryCancel ? (['home.cancel', 'secondary'] as const) : conn === 'connected'
         ? (['home.disconnect', 'secondary'] as const)
         : conn === 'connecting'
-          ? (['home.cancel', 'secondary'] as const)
+          ? cancellable ? (['home.cancel', 'secondary'] as const) : null
           : conn === 'reconnecting'
             ? null
             : failed
@@ -663,6 +721,7 @@ export const createHome = (ctx: Ctx): Page => {
       playerDevice = null;
       outputDevice = null;
       setHidden(outputRow, true);
+      setHidden(followRow, true);
       setHidden(dashboard, true);
       activity.close();
       batteries.pause();
@@ -694,6 +753,7 @@ export const createHome = (ctx: Ctx): Page => {
       nowPlaying: renderPlayer,
       mediaTimeline: () => { if (!dashboard.hidden) nowPlaying.renderTimeline(); },
       outputRoute: () => { renderOutput(); if (diagnostics.el.open) diagnostics.outputChanged(); },
+      spotifySpatial: renderOutput,
       connectionCheck: diagnostics.paint,
       update: () => {
         const u = store.update;

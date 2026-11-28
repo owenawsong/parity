@@ -28,6 +28,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
   let renderedUses = '';
   let routingRow!: HTMLDivElement;
   let signalGroup!: HTMLDivElement;
+  let scope!: HTMLDivElement;
   let signalLabel!: HTMLSpanElement;
   let switchInput!: HTMLButtonElement;
   let routeHint!: HTMLParagraphElement;
@@ -88,6 +89,8 @@ export const createMicSetup = (ctx: Ctx): Page => {
   let playhead!: HTMLSpanElement;
   let samplePlot!: HTMLDivElement;
   let sampleSummary!: HTMLSpanElement;
+  let sampleSource!: HTMLParagraphElement;
+  let recordedInput: { request: number; name: string } | null = null;
   let captureAnnouncement!: HTMLSpanElement;
   let playbackError = false;
   let nativeRequest = 0;
@@ -98,7 +101,6 @@ export const createMicSetup = (ctx: Ctx): Page => {
   let nativeFrame = 0;
   let nativeReportAt = 0;
   let nativeReportPosition = 0;
-  let previousTarget: string | null = null;
   let drawnEnvelope: number[] | undefined;
   const bars = Array.from({ length: 32 }, () => document.createElement('i'));
   let inputFill!: HTMLSpanElement;
@@ -111,7 +113,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
   };
   const player = createSamplePlayer(paintPlayback, () => {
     playbackError = true;
-    setText(checkStatus, t('mic.checkPlayFailed'));
+    render();
   });
   const hasSample = (check: MicCheck | null) => !!(check?.sample || check?.wave);
   const paintNative = (duration = store.micCheck?.durationMs ?? 0): void => {
@@ -219,11 +221,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
             <label class="wp-mic-source-picker" ref={sourceSelector} hidden>
               <span class="wp-sr" l:text="mic.testSource" />
               <select ref={sourceChoice} onchange={() => {
-                if (nativePlaying) setNativePlayback(false, nativePosition);
                 sourceRole = sourceChoice.value === 'calls' ? 'calls' : 'airpods';
-                store.micCheck = null;
-                player.setSample(undefined);
-                playbackError = false;
                 render();
               }}>
                 <option value="airpods" ref={airpodsChoice} l:text="mic.airPodsSource" />
@@ -231,7 +229,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
               </select>
             </label>
           </div>
-          <div class="wp-mic-scope">
+          <div class="wp-mic-scope" ref={scope}>
             <div class="wp-mic-check__meter" ref={signalGroup}>
               <div class="wp-signal__label"><span id="micSignalTitle" ref={signalLabel} /><span ref={value} /></div>
               <div class="wp-mic-level-track" role="meter" aria-labelledby="micSignalTitle"
@@ -253,6 +251,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
                   }} />
               </div>
               <div class="wp-scope-time" aria-hidden="true"><span>0:00</span><span ref={sampleLength} /></div>
+              <p class="wp-mic-recorded-with" ref={sampleSource} hidden />
             </div>
           </div>
           <div class="wp-mic-transport">
@@ -284,6 +283,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
                 player.setSample(undefined);
                 playbackError = false;
                 const request = ++micCheckRequest;
+                recordedInput = { request, name: sourceName.textContent ?? '' };
                 store.micCheck = { status: 'recording', request, endpoint: id };
                 render();
                 post({ type: 'recordMicCheck', id, name: testRole(), request });
@@ -447,7 +447,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
     const id = sourceId();
     const state = store.micCheck?.status;
     const capturing = state === 'recording' || state === 'finishing';
-    const level = !id ? null : capturing ? setup?.captureDb :
+    const level = capturing ? setup?.captureDb : !id ? null :
       id === setup?.targetId && id !== setup.callsId ? setup.targetDb : setup?.callsDb;
     if (!signalGroup.hidden) paintMeter(level ?? null, value, meter, null,
       t(!setup ? 'common.checking' : id ? 'mic.idle' : 'mic.noSignal'));
@@ -489,7 +489,9 @@ export const createMicSetup = (ctx: Ctx): Page => {
     const paired = !!id && id === setup?.targetId;
     const muted = !!id && (testingAirPods ? setup?.targetMuted : setup?.callsMuted);
     const recordingPair = store.attached === null ? null : store.byId.get(store.attached);
-    setText(sourceName, testingAirPods ? recordingPair?.name || t('mic.airPodsSource') : setup?.callsInput ?? fallback);
+    const inputName = !setup ? recordingPair?.name ?? fallback :
+      testingAirPods ? id ? recordingPair?.name || t('mic.airPodsSource') : t('mic.noAirPodsInput') :
+      setup.callsInput ? t('mic.testingCallInput', { name: setup.callsInput }) : fallback;
     setText(targetName, setup?.target ?? (setup ? t('mic.noAirPodsInput') : fallback));
     setText(input, setup?.input ?? fallback);
     setText(calls, setup?.callsInput ?? fallback);
@@ -513,17 +515,13 @@ export const createMicSetup = (ctx: Ctx): Page => {
     }
     setText(routing, setup?.fault ? t('mic.routeFault', { code: setup.fault }) : !setup ? fallback : !setup.target ? t('mic.routeUnavailable') :
       setup.defaultInput && setup.defaultCalls ? t('mic.routeSelected') : t('mic.routeChoose'));
-    if (previousTarget && id !== previousTarget && hasSample(store.micCheck)) {
-      if (nativePlaying) setNativePlayback(false, nativePosition);
-      store.micCheck = null;
-      playbackError = false;
-    }
-    previousTarget = id;
     const check = store.micCheck;
     const state = check?.status ?? 'idle';
     const recording = state === 'recording';
     const finishing = state === 'finishing';
     const captureActive = recording || finishing;
+    const captureInputName = recordedInput?.request === check?.request ? recordedInput?.name : undefined;
+    setText(sourceName, captureActive && captureInputName ? captureInputName : inputName);
     const busy = captureActive || !!setup?.monitoring || !!setup?.settingDefault;
     setDisabled(switchInput, busy || !setup);
     sourceChoice.disabled = busy;
@@ -532,10 +530,14 @@ export const createMicSetup = (ctx: Ctx): Page => {
     setText(signalLabel, t(setup && !id ? testingAirPods ? 'mic.noAirPodsInput' : 'mic.noCallInput' : 'mic.testLevel'));
     setText(sampleLength, clock(check?.durationMs ?? 0));
     setHidden(elapsed, !captureActive);
-    const playable = hasSample(check) && check?.endpoint === id;
+    const playable = hasSample(check);
     setHidden(sampleSummary, !playable);
     setText(sampleSummary, playable ? t('mic.sampleSummary', { time: clock(check?.durationMs ?? 0) }) : '');
-    setHidden(signalGroup, playable);
+    setHidden(signalGroup, playable || !!setup && !id && !captureActive);
+    setHidden(scope, signalGroup.hidden && !playable);
+    const previousInput = playable && check?.endpoint !== id && captureInputName;
+    setHidden(sampleSource, !previousInput);
+    if (previousInput) setText(sampleSource, t('mic.sampleRecordedWith', { name: previousInput }));
     player.setSample(playable ? check?.wave : undefined, check?.durationMs);
     const request = playable && check?.sample ? check.request : 0;
     if (nativeRequest !== request) {
@@ -573,15 +575,21 @@ export const createMicSetup = (ctx: Ctx): Page => {
     setAttr(checkCard, 'data-check', state);
     setAttr(checkCard, 'data-capturing', captureActive ? 'true' : null);
     const statusText = playbackError ? 'mic.checkPlayFailed' :
-      state === 'idle' && muted ? 'mic.check.muted' :
-      state === 'idle' && setup && !id ? testingAirPods ? 'mic.noPairInput' : 'mic.noTestInput' : `mic.check.${state}` as const;
-    setText(checkStatus, paired && setup?.fault && state === 'idle' ? t('mic.routeFault', { code: setup.fault }) :
+      state === 'idle' && muted ? 'mic.check.muted' : `mic.check.${state}` as const;
+    const showMissingOutput = !!nativeRequest && missingOutput;
+    const showMissingInput = !!setup && !id && !captureActive && (state === 'idle' || state === 'ready');
+    setText(checkStatus, showMissingOutput ? t('mic.chooseSampleOutput') :
+      showMissingInput ? t(store.desktopOnly ? 'mic.noTestInput' :
+        recordingPair && live(recordingPair)?.ready ? 'mic.testUnavailable' : 'mic.noPairInput') :
+      paired && setup?.fault && state === 'idle' ? t('mic.testUnavailable') :
       setup?.monitoring && state === 'idle' ? t('mic.check.busy') : t(statusText, { peak: check?.peakDb ?? 0 }));
-    setHidden(checkStatus, !setup || captureActive || (playable && !playbackError && state === 'ready') || (state === 'idle' && !playbackError && !muted && !(paired && setup?.fault) && !setup?.monitoring));
+    setHidden(checkStatus, !setup || captureActive || (!showMissingOutput && !showMissingInput && !playbackError &&
+      (state === 'ready' && playable || state === 'idle' && !muted && !(paired && setup?.fault) && !setup?.monitoring)));
     setText(record, t(recording ? 'mic.finishSample' : finishing ? 'mic.finishingSample' : playable ? 'mic.recordAgain' : 'mic.recordSample'));
     setAttr(record, 'aria-disabled', finishing ? 'true' : null);
     setDisabled(record, !captureActive && (!id || busy || !!muted));
-    setHidden(fixInput, !(id && muted) && !['muted', 'failed', 'noFrames', 'routeSilent', 'silent'].includes(state));
+    setHidden(fixInput, !playbackError && !showMissingInput && !(id && muted) &&
+      !['muted', 'failed', 'noFrames', 'routeSilent', 'silent'].includes(state));
     setHidden(privacy, state !== 'denied');
     const outputOnPair = store.playbackOutput?.id === recordingPair?.id && store.playbackOutput?.defaultOutput?.onPair === true;
     setHidden(playbackOutput, showOutputPicker || !playable || !setup?.output || outputOnPair || setup.output === recordingPair?.name);
@@ -635,7 +643,7 @@ export const createMicSetup = (ctx: Ctx): Page => {
     enter: () => {
       pageActive = true;
       sourceRole = 'airpods';
-      previousTarget = null;
+      recordedInput = null;
       drawnEnvelope = undefined;
       sampleEndpoint = '';
       store.micSetup = null;

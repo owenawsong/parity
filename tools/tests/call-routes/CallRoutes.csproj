@@ -8,6 +8,7 @@
     <Compile Include="../../../src/WPods/Audio/AudioEndpoints.cs" />
     <Compile Include="../../../src/BluetoothServiceIdentity.cs" />
     <Compile Include="../../../src/WPods/Audio/EarPlaybackRoutes.cs" />
+    <Compile Include="../../../src/WPods/Audio/PlaybackFollowChoice.cs" />
     <Compile Include="../../../src/WPods/Audio/ActiveMicrophoneRoutes.cs" />
     <Compile Include="../../../src/WPods/Audio/SpatialApp.cs" />
     <Compile Include="../../../src/WPods/Audio/SpotifyRouting.cs" />

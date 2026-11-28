@@ -21,6 +21,10 @@ const entries = (): Entry[] => {
   add('windows', 'popupBatteries', 'prefs.popupSeparateBatteries', 'nav.preferences', 'battery', 'nearby popup left right charge levels');
   add('windows', 'startup', 'windows.startup', 'nav.preferences', 'power', 'startup login launch automatically');
   add('language', undefined, 'lang.title', 'nav.preferences', 'globe', 'language regional settings');
+  if (isPairside) {
+    add('advanced', undefined, 'overview.advanced', 'nav.preferences', 'adjustments', 'advanced device settings');
+    add('advanced', 'diagnostics', 'diagnostics.title', 'overview.advanced', 'bluetooth', 'connection check diagnostics support report failed connect audio route');
+  }
   if (!d) return items;
   if (d.modelNumber || d.firmwareBuild)
     add('windows', 'deviceInformation', 'settings.deviceInformation', 'nav.preferences', 'info', 'firmware build model number hardware version');
@@ -38,12 +42,13 @@ const entries = (): Entry[] => {
     add('advanced', 'pcEq', 'pcEq.title', 'overview.advanced', 'sound', 'pc eq graphic equalizer 10 band computer software presets');
   add('audioMotion', 'spatial', 'nav.spatialAudio', 'nav.sound', 'spatial-room',
     'spotify vlc windows media player desktop spatial stereo fixed music' + (tracking ? ' head tracking' : ''));
+  if (isPairside) add('audioMotion', 'routing', 'room.routing', 'nav.spatialAudio', 'adjustments', 'audio source app output spotify windows playback follow automatic saved settings');
   add('audioMotion', 'soundCheck', 'room.audition', 'nav.sound', 'speaker', 'sound check sample speaker audio file');
   if (live(d)?.callMutePresses)
     add('controls', 'callMute', 'controls.callMute', 'hub.gestures', 'microphone', 'squeeze mute unmute call end stem');
   if (d.conn === 'connected' && caps.has('listeningMode'))
     add('home', 'listening', 'nc.title', 'nav.overview', 'nc-adaptive', 'anc noise cancellation transparency adaptive audio');
-  add('micSetup', 'check', 'mic.check', 'nav.microphone', 'mic', 'microphone recording input test audio');
+  add('micSetup', 'check', 'mic.sourceLabel', 'nav.microphone', 'mic', 'microphone recording input test audio');
   add('hotkeys', undefined, 'hotkeys.title', 'hub.gestures', 'keyboard', 'keyboard shortcuts hotkeys');
   if (caps.has('conversationAwareness'))
     add('audioMotion', 'conversationAwareness', 'features.conversation', 'nav.sound', 'conversation', 'conversation awareness talk voices');
@@ -60,8 +65,7 @@ const entries = (): Entry[] => {
   const hasBalance = caps.has('listeningMode') && caps.has('adaptive');
   if (hasBalance && live(d))
     add('advanced', 'balance', 'nc.strength', 'nav.preferences', 'adjustments', 'adaptive audio balance transparency cancellation');
-  add('advanced', undefined, 'overview.advanced', 'nav.preferences', 'adjustments', 'advanced device settings');
-  if (isPairside) add('advanced', 'diagnostics', 'diagnostics.report', 'nav.preferences', 'bluetooth', 'troubleshooting diagnostics support report connection audio route');
+  if (!isPairside) add('advanced', undefined, 'overview.advanced', 'nav.preferences', 'adjustments', 'advanced device settings');
   if (caps.has('listeningMode'))
     add('controls', 'stemModes', d.art === 'max' ? 'controls.modeButton' : 'controls.holdStem', 'hub.gestures', 'hold', 'stem hold listening mode cycle');
   if (caps.has('pressSpeed') || caps.has('holdDuration'))
@@ -73,9 +77,9 @@ const entries = (): Entry[] => {
       stereoMic ? 'voice enhancement microphone side input models' : 'microphone side input left right');
   add('micSetup', 'listen', 'mic.listen', 'nav.microphone', 'speaker', 'live listen monitor microphone');
   if (stereoMic)
-    add('advanced', 'latencyMic', 'windows.latencyMic', 'nav.preferences', 'mic', 'mic microphone wake startup delay calls');
-  add('advanced', 'latency', 'windows.latency', 'nav.preferences', 'latency', 'low latency audio sound delay games bluetooth');
-  add('advanced', 'audio', 'windows.handsFree', 'nav.preferences', 'speaker', 'hands free stereo audio routing bluetooth');
+    add('advanced', 'latencyMic', 'windows.latencyMic', 'overview.advanced', 'mic', 'mic microphone wake startup delay calls');
+  add('advanced', 'latency', 'windows.latency', 'overview.advanced', 'latency', 'low latency audio sound delay games bluetooth');
+  add('advanced', 'audio', 'windows.handsFree', 'overview.advanced', 'speaker', 'hands free stereo audio routing bluetooth');
   if (live(d)?.ready)
     add('advanced', 'windowsSpatial', 'spatial.windowsTitle', 'overview.advanced', 'speaker', 'windows spatial sound sonic headphones dolby atmos provider');
   add('mixer', undefined, 'mixer.title', 'overview.advanced', 'mixer', 'mix microphone input monitoring outputs volume');
@@ -91,7 +95,9 @@ const entries = (): Entry[] => {
   add('windows', 'deviceTools', 'settings.deviceTools', 'nav.preferences', 'controls', 'tools device utilities');
   return items;
 };
-const normalize = (text: string) => text.toLocaleLowerCase().normalize('NFKD').replace(/\p{M}|\u00ad/gu, '');
+const quickTitles: LabelKey[] = ['nav.spatialAudio', 'mic.sourceLabel', 'pair.title', 'windows.appearance', 'diagnostics.title'];
+const normalize = (text: string) => text.toLocaleLowerCase().normalize('NFKD').replace(/\p{M}|\u00ad/gu, '')
+  .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 type IndexedEntry = { item: Entry; title: string; keywords: string; group: string; titleWords: string[] };
 const sameEntry = (a: Entry, b: Entry) => a.page === b.page && a.anchor === b.anchor &&
   a.title === b.title && a.keywords === b.keywords && a.group === b.group && a.icon === b.icon;
@@ -139,7 +145,10 @@ export const createSettingsSearch = (go: (target: SearchTarget) => void) => {
     const oldResults = results;
     const previous = keepSelection ? results[selected] : undefined;
     const words = normalize(input.value.trim()).split(/\s+/u).filter(Boolean);
-    if (!words.length) results = index.slice(0, 5).map(entry => entry.item);
+    if (!words.length) results = quickTitles.flatMap(title => {
+      const match = index.find(({ item }) => item.title === title);
+      return match ? [match.item] : [];
+    });
     else {
       const query = words.join(' ');
       results = index.flatMap(({ item, title, keywords, group, titleWords }) => {
@@ -187,7 +196,9 @@ export const createSettingsSearch = (go: (target: SearchTarget) => void) => {
     </div>,
     <span class="wp-find__section" ref={section} />,
     <div class="wp-find__results" role="listbox" id="wp-find-list" l:aria-label="search.matches" ref={list} />,
-    <p class="wp-find__empty" role="status" ref={empty} l:text="search.empty" hidden />,
+    <div class="wp-find__empty" role="status" ref={empty} hidden>
+      <strong l:text="search.empty" /><p l:text="search.tryAgain" />
+    </div>,
   );
   dialog.addEventListener('click', e => {
     if (e.target !== dialog) return;

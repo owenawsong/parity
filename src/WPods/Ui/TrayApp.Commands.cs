@@ -123,14 +123,20 @@ internal sealed partial class TrayApp
                 _spotify?.TestSpeakers();
                 break;
             case "setSpatialPlayer" when ResolveSoundSource(id, m.Name) is { } player:
-                SetSpatialPlayer(player, id);
+                _ = SetSpatialPlayer(player, id);
+                break;
+            case "setPlaybackFollow" when id != 0 && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                SetPlaybackFollow(id, m.Value.GetBoolean());
+                break;
+            case "holdPlaybackFollow" when id != 0 && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                HoldPlaybackFollow(id, m.Value.GetBoolean());
                 break;
             case "rememberAppSound" when id != 0 && m.Name is { } source &&
                 m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 SetRememberAppSound(id, source, m.Value.GetBoolean());
                 break;
             case "recallAppSound" when id != 0 && m.Name == _spatialPlayer.Key && AppSoundFor(id, _spatialPlayer.Key) != null:
-                SetSpatialPlayer(_spatialPlayer, id, recall: true);
+                _ = SetSpatialPlayer(_spatialPlayer, id, recall: true);
                 break;
             case "setSpeakerAngle" when m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetInt32(out int angle) && angle is 20 or 30 or 55:
                 SetSpatialRenderPrefs(angle: angle);
@@ -140,6 +146,9 @@ internal sealed partial class TrayApp
                 break;
             case "spotifySpatialMode" when m.Name is "stereo" or "fixed" or "tracked":
                 SetSpotifyMode(id, m.Name, remember: true);
+                break;
+            case "cancelPlaybackRecovery" when id != 0:
+                CancelPlaybackRecovery(id);
                 break;
             case "readPcEq" when id != 0:
                 SendPcEq(id);
@@ -711,6 +720,8 @@ internal sealed partial class TrayApp
     {
         if (!_connecting.Contains(address))
         {
+            if (_nearby.Offers.Any(offer => offer.Address == address && offer.State == OfferState.Connecting))
+                _nearby.CancelConnect(address);
             return;
         }
         Log.Info("ui", $"connect {Mac.Format(address)}: cancel requested");

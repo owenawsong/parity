@@ -200,7 +200,7 @@ internal sealed class SpotifyBridge : IDisposable
     }
 
     internal SpotifyBridge(SpatialApp app, string airpodsId, ulong address, Func<bool>? stillAvailable = null,
-        RouteBeforeSpatial? expected = null, Func<bool>? canLinkVolume = null, bool spatial = true)
+        RouteBeforeSpatial? expected = null, Func<bool>? canLinkVolume = null, bool spatial = true, bool requirePair = false)
     {
         App = app;
         _feed = new SpatialFeed(spatial);
@@ -244,7 +244,8 @@ internal sealed class SpotifyBridge : IDisposable
                 string? defaultMedia = AudioEndpoints.DefaultPlaybackRole(1);
                 if (expected?.App is { Multimedia: null } && !expected.DefaultStillMatches())
                     throw new InvalidOperationException("outputChanged");
-                OriginalRoute = new(PairId, null, SpotifyRouting.Apply(App, InitialPid, SinkId, expected?.App), defaultMedia);
+                OriginalRoute = new(PairId, null,
+                    SpotifyRouting.Apply(App, InitialPid, SinkId, expected?.App, requirePair ? (PairId, defaultMedia) : null), defaultMedia);
             }
             AudioEndpoints.SpotifyRoute = new(address, SinkId, App.ProcessName, App.IsWindowsMix);
         }
