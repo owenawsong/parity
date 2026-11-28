@@ -45,9 +45,9 @@ export const popupAssets = async (buildDir, urlFor) => {
 };
 
 export async function bundledHardware(dir, urlFor) {
-  const parts = { left: 'left', right: 'right', case: 'case', caseCharging: 'case-charging' };
+  const parts = { left: 'left', right: 'right', case: 'case', caseCharging: 'case-charging', caseOpen: 'case-open' };
   return Object.fromEntries(await Promise.all(Object.entries(parts).map(async ([part, name]) => [
-    part, await urlFor(path.join(dir, `${name}.webp`), 'poster'),
+    part, await urlFor(path.join(dir, `${name}.webp`), 'poster', `parity-pro3-${name}.webp`),
   ])));
 }
 

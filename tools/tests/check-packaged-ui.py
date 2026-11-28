@@ -27,7 +27,7 @@ MODELS = (
     ("AirPods 5", "airpods4", "airpods4-", ADAPTIVE_OFF),
     ("AirPods Pro 1", "pro", "pro1-", OFF),
     ("AirPods Pro 2", "pro", "pro2-", ADAPTIVE),
-    ("AirPods Pro 3", "pro", "", ADAPTIVE),
+    ("AirPods Pro 3", "pro", "parity-pro3-", ADAPTIVE),
     ("AirPods Max 1", "max", "max-", OFF),
     ("AirPods Max 2", "max", "max-", ADAPTIVE_OFF),
 )
@@ -183,9 +183,13 @@ def unidentified_artwork(browser, web):
     show(name="AirPods Pro 3", model="AirPods 4", art="airpods4")
     expect_images(buds, ["airpods4-left.webp", "airpods4-right.webp"])
     show(name="Sam’s AirPods Pro 3", conn="elsewhere")
-    expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["case.webp"])
+    expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["parity-pro3-case.webp"])
+    show(name="Sam’s AirPods Pro 3", model="AirPods Pro 3", art="pro", conn="elsewhere", caseOpen=True)
+    expect_images(hero.locator(".wp-hero__visual .wp-hero__art--open:visible"), ["parity-pro3-case-open.webp"])
+    show(name="Sam’s AirPods Pro 3", model="AirPods Pro 3", art="pro", conn="elsewhere", caseOpen=False)
+    expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["parity-pro3-case.webp"])
     page.get_by_role("button", name="Settings", exact=True).click()
-    expect_images(page.locator(".wp-settings-product img:visible"), ["right.webp"])
+    expect_images(page.locator(".wp-settings-product img:visible"), ["parity-pro3-right.webp"])
     assert not errors, errors
     page.close()
 
@@ -230,7 +234,7 @@ def overview_connection(browser, web):
 
     scenario("nearby")
     poster = page.locator(".wp-hero__visual--still .wp-hero__art--closed:visible")
-    expect_images(poster, ["case.webp"])
+    expect_images(poster, ["parity-pro3-case.webp"])
     expect(poster).to_have_css("animation-name", "wp-hero-art-arrive")
     page.locator(".wp-home__device-controls").evaluate("""async controls => {
         await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
@@ -245,13 +249,13 @@ def overview_connection(browser, web):
     assert abs(nearby_box["x"] - connecting_box["x"]) <= 2, (nearby_box, connecting_box)
     assert abs(nearby_box["y"] - connecting_box["y"]) <= 12, (nearby_box, connecting_box)
     settled = page.locator(".wp-hero--controls img.wp-battery__art:visible")
-    expect_images(settled, ["left.webp", "right.webp", "case.webp"])
+    expect_images(settled, ["parity-pro3-left.webp", "parity-pro3-right.webp", "parity-pro3-case.webp"])
     page.get_by_role("button", name="Disconnect", exact=True).click()
     expect(page.get_by_role("button", name="Connect", exact=True)).to_be_visible()
     scenario("nearby")
     expect(poster).to_be_visible()
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect_images(settled, ["left.webp", "right.webp", "case.webp"])
+    expect_images(settled, ["parity-pro3-left.webp", "parity-pro3-right.webp", "parity-pro3-case.webp"])
     assert not errors, errors
     page.close()
 
@@ -1333,7 +1337,7 @@ def device_switch(browser, web):
     page.get_by_role("menuitemradio", name=re.compile(re.escape(pro["name"]))).click()
     failed = page.locator(".wp-hero--offline")
     expect(failed.get_by_role("status")).to_have_text("AirPods controls couldn’t connect.")
-    expect_images(failed.locator(".wp-offline-buds img:visible"), ["left.webp", "right.webp"])
+    expect_images(failed.locator(".wp-offline-buds img:visible"), ["parity-pro3-left.webp", "parity-pro3-right.webp"])
     failed.get_by_role("button", name="Retry controls").click()
     assert page.evaluate("commands.findLast(c => c.type === 'connect').id") == pro["id"]
     assert not page.evaluate("commands.some(c => c.type === 'disconnect' || c.type === 'reconnect')")

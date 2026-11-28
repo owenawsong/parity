@@ -480,8 +480,9 @@ export const createHome = (ctx: Ctx): Page => {
     const waitingPoster = (nearby || waiting || revealing) && warmWaitingPoster.naturalWidth &&
       warmWaitingPoster.getAttribute('src') === waitingAssets?.poster ? waitingAssets?.poster : undefined;
     const showDevice = connected && !waiting && !revealing;
-    const closedCase = !offline && !showDevice
-      ? waitingPoster ?? deviceArt.case ?? deviceArt.headphone
+    const openCase = d.caseOpen === true ? deviceArt.caseOpen : undefined;
+    const casePoster = !offline && !showDevice
+      ? waitingPoster ?? openCase ?? deviceArt.case ?? deviceArt.headphone
       : null;
     const cancellable = conn === 'connecting' && d.connectCancelable !== false;
     if (cancellable) cancelDevice = d.id;
@@ -525,11 +526,13 @@ export const createHome = (ctx: Ctx): Page => {
       });
     }
     const onFilm = !!waitingAssets && (nearby || waiting || revealing);
-    const matchingPoster = waitingPoster && waitingPoster === closedCase;
+    const matchingPoster = waitingPoster && waitingPoster === casePoster;
+    const lidUp = !!openCase && casePoster === openCase;
     setClass(art, 'wp-connect-wait', !!matchingPoster);
-    setClass(art, 'wp-hero__art--closed', !!closedCase && !matchingPoster);
-    setAttr(art, 'src', closedCase ?? null);
-    const showArt = !!closedCase;
+    setClass(art, 'wp-hero__art--closed', !!casePoster && !matchingPoster);
+    setClass(art, 'wp-hero__art--open', lidUp);
+    setAttr(art, 'src', casePoster ?? null);
+    const showArt = !!casePoster;
     setHidden(art, !showArt);
 
     setAttr(status, 'class', `wp-status wp-status--${STATUS_KIND[waiting ? 'connecting' : conn]}`);
@@ -572,10 +575,10 @@ export const createHome = (ctx: Ctx): Page => {
     );
     setHidden(batteries.el, !showDevice || !any);
     setHidden(heroVisual, !showArt && !revealing && !(showDevice && any));
-    setClass(heroVisual, 'wp-hero__visual--stage', Boolean(onFilm || hardware || revealing || ((waiting || nearby) && closedCase)));
+    setClass(heroVisual, 'wp-hero__visual--stage', Boolean(onFilm || hardware || revealing || ((waiting || nearby) && casePoster)));
     setClass(heroVisual, 'wp-hero__visual--pro3', alignedMotion);
     setClass(heroVisual, 'wp-hero__visual--model-motion', !!waitingAssets && !waitingAssets.aligned);
-    setClass(heroVisual, 'wp-hero__visual--still', !!closedCase && !waitingAssets);
+    setClass(heroVisual, 'wp-hero__visual--still', !!casePoster && !waitingAssets);
     setClass(heroVisual, 'wp-hero__visual--headphones', headphones);
     setClass(heroVisual, 'wp-hero__visual--film', !!onFilm || revealing);
     setClass(heroVisual, 'wp-hero__visual--revealing', revealing);

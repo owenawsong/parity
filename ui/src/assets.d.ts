@@ -8,8 +8,8 @@ declare module '*.ogg' {
   export default bytes;
 }
 
-declare const PRO3_HOME_ART: { left: string; right: string; case: string; caseCharging: string } | null;
-type HardwareArtwork = { left?: string; right?: string; case?: string; caseCharging?: string; headphone?: string };
+declare const PRO3_HOME_ART: HardwareArtwork | null;
+type HardwareArtwork = { left?: string; right?: string; case?: string; caseCharging?: string; caseOpen?: string; headphone?: string };
 declare const AIRPODS_MODEL_ART: Record<string, HardwareArtwork>;
 declare const AIRPODS_LOCAL_ART: Record<string, HardwareArtwork> | null;
 declare const OWNER_PREVIEW: boolean;

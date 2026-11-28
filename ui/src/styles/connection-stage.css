@@ -60,6 +60,10 @@ html:not([data-presentation='tray']) .wp-device-home .wp-hero__visual--film {
 html:not([data-presentation='tray']) .wp-device-home .wp-hero__visual--settled:not(.wp-hero__visual--film) {
   min-block-size: var(--overview-art-height);
 }
+html:not([data-presentation='tray']) .wp-device-home .wp-hero__art--open {
+  width: min(220px, 100%);
+  height: min(166px, var(--overview-art-height));
+}
 html:not([data-presentation='tray']) .wp-hero__visual--pro3.wp-hero__visual--film > .wp-connect-wait {
   width: min(91cqw, 112cqh, 354px);
 }

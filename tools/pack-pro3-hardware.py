@@ -9,6 +9,8 @@ output.mkdir(parents=True, exist_ok=True)
 parts = ("headphone",) if (source / "headphone.png").is_file() else ("left", "right", "case")
 if (source / "case-charging.png").is_file():
     parts += ("case-charging",)
+if (source / "case-open.png").is_file():
+    parts += ("case-open",)
 for part in parts:
     with Image.open(source / (part + ".png")) as image:
         rgba = image.convert("RGBA")
