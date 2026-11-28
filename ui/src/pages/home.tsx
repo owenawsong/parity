@@ -19,9 +19,9 @@ import {
   setText,
 } from '../dom';
 import { isPairside, post } from '../host';
-import { finishArtworkKey, hardwareArt, overviewMotion } from '../hardwareArt';
+import { deviceArtwork, finishArtworkKey, overviewMotion } from '../hardwareArt';
 import { t } from '../i18n';
-import { Art, Glyph, Icon, Spinner } from '../icons';
+import { Icon, Spinner } from '../icons';
 import type {
   BatteryPart,
   Conn,
@@ -90,8 +90,10 @@ export const createHome = (ctx: Ctx): Page => {
   let hintText!: HTMLSpanElement;
   let actions!: HTMLDivElement;
   let action!: HTMLButtonElement;
-  let art: HTMLElement | SVGElement = Art({ model: 'pro', class: 'wp-hero__art' });
-  let artModel = 'pro';
+  const art = new Image();
+  art.className = 'wp-hero__art wp-hero__art--poster';
+  art.alt = '';
+  art.hidden = true;
   const connection = createConnectionMotion();
   const waitingMotion = createWaitingMotion();
   const heroMotion = createHeroMotion();
@@ -295,10 +297,6 @@ export const createHome = (ctx: Ctx): Page => {
         <div class="wp-hero__offline-art" aria-hidden="true" hidden ref={offlineArtwork}>
           {offlineBuds}
           <span class="wp-offline-poster" hidden ref={offlinePosterFrame}>{offlinePoster}</span>
-          <span class="wp-hero__device-icon">
-            <Glyph name="pair" class="wp-hero__buds-icon" />
-            <Glyph name="max" class="wp-hero__headphones-icon" />
-          </span>
         </div>
         <div class="wp-hero__id">
           {menu.el}
@@ -442,12 +440,9 @@ export const createHome = (ctx: Ctx): Page => {
     const connected = conn === 'connected';
     const finish = store.maxFinishes[d.id];
     const artworkKey = finishArtworkKey(d.model, finish);
-    const deviceArt = hardwareArt(d.model, false, finish);
-    const hasBuds = Boolean(deviceArt?.left && deviceArt.right);
-    const knownPosters = AIRPODS_HOME_POSTERS;
-    const offlineSource = offline && !hasBuds
-      ? deviceArt?.headphone ?? (knownPosters && Object.hasOwn(knownPosters, d.model) ? knownPosters[d.model] : null)
-      : null;
+    const deviceArt = deviceArtwork(d, false, finish);
+    const hasBuds = Boolean(deviceArt.left && deviceArt.right);
+    const offlineSource = offline && !hasBuds ? deviceArt.headphone ?? null : null;
     const ready = connected && st?.ready === true;
     const fullWindow = document.documentElement.dataset.presentation !== 'tray';
     const showRecovery = isPairside && fullWindow && failed && !store.desktopOnly;
@@ -457,7 +452,7 @@ export const createHome = (ctx: Ctx): Page => {
       setAttr(warmWaitingPoster, 'src', waitingAssets.poster);
       if (offline && canAnimate) waitingMotion.warm(waitingAssets);
     }
-    const headphones = d.art === 'max';
+    const headphones = !!deviceArt.headphone;
     const clip = headphones ? null : success;
     const alignedMotion = pro3 && (!waitingAssets || waitingAssets.aligned === true);
     const switched = observedDevice !== d.id;
@@ -484,10 +479,9 @@ export const createHome = (ctx: Ctx): Page => {
     const hardware = connected ? deviceArt : null;
     const waitingPoster = (nearby || waiting || revealing) && warmWaitingPoster.naturalWidth &&
       warmWaitingPoster.getAttribute('src') === waitingAssets?.poster ? waitingAssets?.poster : undefined;
-    const posters = AIRPODS_HOME_POSTERS;
     const showDevice = connected && !waiting && !revealing;
     const closedCase = !offline && !showDevice
-      ? waitingPoster ?? deviceArt?.case ?? deviceArt?.headphone
+      ? waitingPoster ?? deviceArt.case ?? deviceArt.headphone
       : null;
     const cancellable = conn === 'connecting' && d.connectCancelable !== false;
     if (cancellable) cancelDevice = d.id;
@@ -500,10 +494,9 @@ export const createHome = (ctx: Ctx): Page => {
     const animate = heroMotion.prepare(d.id, scene, hero, heroVisual, menu.title, actions, offlineArtwork,
       !clip ? batteries.el : undefined);
     setHidden(offlineBuds, !hasBuds);
-    setAttr(offlineLeft, 'src', offline ? deviceArt?.left ?? null : null);
-    setAttr(offlineRight, 'src', offline ? deviceArt?.right ?? null : null);
+    setAttr(offlineLeft, 'src', offline ? deviceArt.left ?? null : null);
+    setAttr(offlineRight, 'src', offline ? deviceArt.right ?? null : null);
     setHidden(offlinePosterFrame, !offlineSource);
-    setClass(offlinePosterFrame, 'wp-offline-poster--pair', d.art !== 'max');
     setAttr(offlinePoster, 'src', offlineSource);
     setHidden(offlineArtwork, !offline);
     if (switched || !revealing) connection.reset();
@@ -531,31 +524,13 @@ export const createHome = (ctx: Ctx): Page => {
         },
       });
     }
-    const usePoster = !offline && !closedCase && !hardware;
-    const modelPoster = usePoster && posters && Object.hasOwn(posters, d.model) ? posters[d.model] : null;
-    const poster = closedCase ?? modelPoster;
     const onFilm = !!waitingAssets && (nearby || waiting || revealing);
     const matchingPoster = waitingPoster && waitingPoster === closedCase;
-    const nextModel = matchingPoster ? `opening:${artworkKey}` : closedCase ? `waiting:${artworkKey}` : modelPoster ? d.model : d.art;
-    if (nextModel !== artModel) {
-      artModel = nextModel;
-      let next: HTMLImageElement | SVGSVGElement;
-      if (poster) {
-        next = document.createElement('img');
-        next.className = 'wp-hero__art wp-hero__art--poster';
-        if (matchingPoster) next.classList.add('wp-connect-wait');
-        else if (closedCase) next.classList.add('wp-hero__art--closed');
-        next.src = poster;
-        next.alt = '';
-      } else {
-        next = Art({ model: d.art, class: 'wp-hero__art' });
-      }
-      art.replaceWith(next);
-      art = next;
-    }
-    const showArt = Boolean(poster) || (showDevice && !hardware) || nearby || waiting;
+    setClass(art, 'wp-connect-wait', !!matchingPoster);
+    setClass(art, 'wp-hero__art--closed', !!closedCase && !matchingPoster);
+    setAttr(art, 'src', closedCase ?? null);
+    const showArt = !!closedCase;
     setHidden(art, !showArt);
-    if (!poster) setAttr(art, 'aria-label', t(`art.${d.art}`));
 
     setAttr(status, 'class', `wp-status wp-status--${STATUS_KIND[waiting ? 'connecting' : conn]}`);
     setClass(status, 'wp-sr', (!newlyPaired && conn === 'notConnected') || showDevice || showRecovery);
@@ -571,7 +546,7 @@ export const createHome = (ctx: Ctx): Page => {
     );
 
     const bat = st?.battery ?? null;
-    const single = capsOf(d).has('singleBattery');
+    const single = capsOf(d).has('singleBattery') || headphones;
     const broadcast = currentDevice.caseBroadcast;
     const docked = currentDevice.caseBuds;
     const now = Date.now();
@@ -597,11 +572,11 @@ export const createHome = (ctx: Ctx): Page => {
     );
     setHidden(batteries.el, !showDevice || !any);
     setHidden(heroVisual, !showArt && !revealing && !(showDevice && any));
-    setClass(heroVisual, 'wp-hero__visual--stage', Boolean(onFilm || hardware || revealing || ((waiting || nearby) && poster)));
+    setClass(heroVisual, 'wp-hero__visual--stage', Boolean(onFilm || hardware || revealing || ((waiting || nearby) && closedCase)));
     setClass(heroVisual, 'wp-hero__visual--pro3', alignedMotion);
     setClass(heroVisual, 'wp-hero__visual--model-motion', !!waitingAssets && !waitingAssets.aligned);
     setClass(heroVisual, 'wp-hero__visual--still', !!closedCase && !waitingAssets);
-    setClass(heroVisual, 'wp-hero__visual--headphones', d.art === 'max');
+    setClass(heroVisual, 'wp-hero__visual--headphones', headphones);
     setClass(heroVisual, 'wp-hero__visual--film', !!onFilm || revealing);
     setClass(heroVisual, 'wp-hero__visual--revealing', revealing);
     setClass(heroVisual, 'wp-hero__visual--settled', showDevice);
@@ -616,7 +591,7 @@ export const createHome = (ctx: Ctx): Page => {
       setHidden(nearbyLevels.el, true);
     }
     setClass(hero, 'wp-hero--offline', offline);
-    setClass(hero, 'wp-hero--headphones', d.art === 'max');
+    setClass(hero, 'wp-hero--headphones', headphones);
     setClass(hero, 'wp-hero--connected', conn === 'connected');
     setClass(hero, 'wp-hero--controls', showDevice);
     if (deviceControls.inert === showDevice) deviceControls.inert = !showDevice;

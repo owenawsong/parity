@@ -759,7 +759,8 @@ internal sealed partial class TrayApp : ApplicationContext
                 _settings.GetPodSettings(device.Address), _settings.GetEarDetection(device.Address),
                 _settings.GetAllowOff(device.Address), _settings.GetMicSide(device.Address),
                 _connecting.Contains(device.Address) || offer?.State == OfferState.Connecting, _nearby.CaseLidOpen(device.Address),
-                _nearby.GetCaseBroadcast(device.Address), _caseHistory?.Get(device.Address), _nearby.GetCaseBudBroadcast(device.Address));
+                _nearby.GetCaseBroadcast(device.Address), _caseHistory?.Get(device.Address), _nearby.GetCaseBudBroadcast(device.Address),
+                Models.FromModelNumber(device.ModelNumber) is null ? _nearby.GetObservedModel(device.Address) : null);
         }
         w.WriteEndArray();
         if (_session is { } session)

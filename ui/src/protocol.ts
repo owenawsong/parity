@@ -121,6 +121,7 @@ export type Device = {
   id: DeviceId;
   name: string;
   model: string;
+  artModel?: string;
   modelNumber?: string;
   firmwareBuild?: string;
   firmwareLive?: boolean;

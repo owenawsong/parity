@@ -394,13 +394,14 @@ internal sealed class MessageWriter
     /// </summary>
     public static void WriteDevice(Utf8JsonWriter w, KnownDevice d, string conn, PodBatteries? batteries, HostSettings host,
         PodSettings saved, bool earDetection, bool allowOff, MicSide micSide, bool connectCancelable, bool? caseOpen, CaseBroadcast? caseBroadcast,
-        CaseBatteryReading? rememberedCase = null, CaseBudBroadcast? caseBudBroadcast = null)
+        CaseBatteryReading? rememberedCase = null, CaseBudBroadcast? caseBudBroadcast = null, AirPodsModel? observedModel = null)
     {
         AirPodsModel model = Models.FromModelNumber(d.ModelNumber) ?? Models.Unknown;
         w.WriteStartObject();
         w.WriteString("id", Mac.Format(d.Address));
         w.WriteString("name", d.Name);
         w.WriteString("model", model.Name);
+        if (model == Models.Unknown && observedModel is not null) w.WriteString("artModel", observedModel.Name);
         if (d.ModelNumber is { Length: > 0 }) w.WriteString("modelNumber", d.ModelNumber);
         if (d.FirmwareBuild is not null)
         {

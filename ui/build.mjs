@@ -28,7 +28,6 @@ const shippedPro3 = await bundledHardware(path.join(src, 'assets/parity-pro3'), 
 const hardware = art?.hardware ?? shippedPro3;
 const modelArt = await bundledModels(path.join(src, 'assets/parity-models'), register);
 modelArt['AirPods Pro 3'] = shippedPro3;
-const posters = popups ? Object.fromEntries(Object.entries(popups).map(([model, art]) => [model, art.standard.poster])) : null;
 await Promise.all([...localFiles.values()].map((file) => access(file)));
 
 const tsc = spawnSync(
@@ -73,7 +72,6 @@ const result = await build({
     AIRPODS_CONNECT_MOTION: JSON.stringify(art?.connections ?? null),
     AIRPODS_WAITING_MOTION: JSON.stringify(art?.waiting ?? null),
     AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),
-    AIRPODS_HOME_POSTERS: JSON.stringify(posters),
     AIRPODS_LOCAL_POPUPS: JSON.stringify(popups),
   },
   loader: { '.webp': 'file', '.ogg': 'binary' },

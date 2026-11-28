@@ -1,3 +1,5 @@
+import type { Art } from './protocol';
+
 const lightningFinishes = [
   { id: 'silver', label: 'Silver', key: 'AirPods Max 1' },
   { id: 'space-gray', label: 'Space Gray', key: 'max:space-gray' },
@@ -30,6 +32,31 @@ export const hardwareArt = (model?: string, bundledOnly = false, finish?: string
   if (model === 'AirPods Pro 3' && !bundledOnly && PRO3_HOME_ART) return PRO3_HOME_ART;
   return model && Object.hasOwn(AIRPODS_MODEL_ART, model) ? AIRPODS_MODEL_ART[model] : null;
 };
+
+const familyArtwork: Record<Art, string> = {
+  airpods: 'AirPods 1',
+  airpods3: 'AirPods 3',
+  airpods4: 'AirPods 4',
+  pro: 'AirPods Pro 2',
+  max: 'AirPods Max',
+};
+
+// Fresh Windows pairings can lack a model number until the controls connect.
+// Use the name only to pick representative artwork, never to assign features.
+export function deviceArtwork(device: { model?: string; artModel?: string; art: Art; name: string }, bundledOnly = false,
+  finish?: string): HardwareArtwork {
+  const identified = hardwareArt(device.model, bundledOnly, finish) ?? hardwareArt(device.artModel, bundledOnly, finish);
+  if (identified) return identified;
+
+  const named = device.name.match(/\bAirPods\s+(?:(Pro|Max)\b(?:\s+\(?([1-3])(?:st|nd|rd)?\b)?|\(?([1-5])(?:st|nd|rd|th)?\b)/i);
+  let representative = familyArtwork[device.art] ?? familyArtwork.airpods;
+  if (device.art === 'airpods' && named) {
+    const [, family, generation, standard] = named;
+    representative = family?.toLowerCase() === 'max' ? familyArtwork.max :
+      family?.toLowerCase() === 'pro' ? `AirPods Pro ${generation ?? '2'}` : `AirPods ${standard}`;
+  }
+  return AIRPODS_MODEL_ART[representative];
+}
 
 export const overviewMotion = (key: string) => ({
   waiting: AIRPODS_WAITING_MOTION && Object.hasOwn(AIRPODS_WAITING_MOTION, key) ? AIRPODS_WAITING_MOTION[key] : null,

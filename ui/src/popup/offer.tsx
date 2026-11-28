@@ -1,7 +1,7 @@
 import { setAttr, setHidden, setText } from '../dom';
 import { t } from '../i18n';
-import { Art, Icon } from '../icons';
-import { finishArtworkKey, hardwareArt } from '../hardwareArt';
+import { Icon } from '../icons';
+import { deviceArtwork, finishArtworkKey } from '../hardwareArt';
 import type { Offer } from '../protocol';
 import { createPopupBatteries } from './batteries';
 import { createPopupMotion } from './modelMotion';
@@ -33,8 +33,8 @@ export const createOfferView = (o: {
   let failure!: HTMLDivElement;
   let connect!: HTMLButtonElement;
   let secondary!: HTMLButtonElement;
-  let art: Element = Art({ model: 'pro', class: 'wp-popup__art', forPopup: true });
-  let artModel = 'pro';
+  let art: Element = document.createElement('div');
+  let artModel = '';
   let stillCase: HTMLImageElement | undefined;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   let previousState: Offer['state'] | null = null;
@@ -119,25 +119,25 @@ export const createOfferView = (o: {
       const model = bundledOnly ? null : motion?.forModel(key) ?? null;
       const rotating = model ? motion : null;
       const pro3 = offer.model === 'AirPods Pro 3';
-      const hardware = !rotating ? hardwareArt(offer.model, bundledOnly, finish) : null;
-      const nextModel = rotating ? 'motion' : hardware ? `hardware:${key}:${bundledOnly}` : offer.art;
+      const hardware = deviceArtwork(offer, bundledOnly, finish);
+      const nextModel = rotating ? 'motion' : hardware.headphone ?? hardware.left ?? '';
       if (nextModel !== artModel) {
         artModel = nextModel;
         stillCase = undefined;
         let next: Element;
         if (rotating) {
           next = rotating.el;
-        } else if (hardware?.headphone) {
+        } else if (hardware.headphone) {
           const image = new Image();
           image.src = hardware.headphone;
           image.className = 'wp-popup__art wp-popup__art--headphone';
           next = image;
-        } else if (hardware?.left && hardware.right) {
+        } else {
           const left = new Image();
-          left.src = hardware.left;
+          setAttr(left, 'src', hardware.left ?? null);
           left.alt = '';
           const right = new Image();
-          right.src = hardware.right;
+          setAttr(right, 'src', hardware.right ?? null);
           right.alt = '';
           stillCase = new Image();
           stillCase.alt = '';
@@ -148,13 +148,11 @@ export const createOfferView = (o: {
               {stillCase}
             </div>
           );
-        } else {
-          next = Art({ model: offer.art, class: 'wp-popup__art', forPopup: true });
         }
         art.replaceWith(next);
         art = next;
       }
-      if (hardware && stillCase) setAttr(stillCase, 'src',
+      if (stillCase) setAttr(stillCase, 'src',
         (offer.batteries.case?.charging ? hardware.caseCharging : null) ?? hardware.case ?? null);
       if (art instanceof HTMLImageElement) setAttr(art, 'alt', t(`art.${offer.art}`));
       else if (!rotating) setAttr(art, 'aria-label', t(`art.${offer.art}`));
@@ -169,7 +167,7 @@ export const createOfferView = (o: {
       const deviceName = offer.name.trim() || modelLabel || t('home.yourAirPods');
       setText(name, deviceName);
       const focus = document.hasFocus() ? document.activeElement : null;
-      batteries.update(offer.batteries, separateBatteries, (pro3 && !!rotating) || !!hardware?.case);
+      batteries.update(offer.batteries, separateBatteries, (pro3 && !!rotating) || (!rotating && !!hardware.case));
       const caption = connecting ? t('popup.connecting') : state === 'connected' ? t('popup.connected') : '';
       setText(subtitle, caption);
       const wasConnecting = !connect.hidden && !showConnect && focus === connect;

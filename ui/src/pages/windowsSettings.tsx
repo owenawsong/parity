@@ -3,10 +3,10 @@ import { createNearbyPreference } from '../components/layoutPreferences';
 import { NavRow } from '../components/common';
 import { createSwitchRow } from '../components/switchRow';
 import { setAttr, setChecked, setDisabled, setHidden, setText } from '../dom';
-import { hardwareArt } from '../hardwareArt';
+import { deviceArtwork } from '../hardwareArt';
 import { isPairside, post } from '../host';
 import { t } from '../i18n';
-import { Art, Glyph, Icon } from '../icons';
+import { Glyph, Icon } from '../icons';
 import { LegalFoot } from './legal';
 import { capsOf, current, live, store, updateText } from '../state';
 
@@ -222,20 +222,14 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
     setText(firmwareValue, d.firmwareBuild ?? t(d.conn === 'connected' ? 'settings.firmwareUnavailable' : 'settings.firmwareConnect'));
     setAttr(modelValue, 'dir', d.modelNumber ? 'ltr' : null);
     setAttr(firmwareValue, 'dir', d.firmwareBuild ? 'ltr' : null);
-    const finish = store.maxFinishes[d.id];
-    const key = d.model + '/' + d.art + '/' + (finish ?? '');
-    if (modelArtKey === key) return;
-    modelArtKey = key;
-    const art = hardwareArt(d.model, false, finish);
-    const poster = art?.headphone ?? art?.right ?? AIRPODS_HOME_POSTERS?.[d.model];
-    if (poster) {
-      const image = document.createElement('img');
-      image.src = poster;
-      image.alt = '';
-      deviceArt.replaceChildren(image);
-    } else {
-      deviceArt.replaceChildren(Art({ model: d.art, class: 'wp-settings-product-glyph' }));
-    }
+    const art = deviceArtwork(d, false, store.maxFinishes[d.id]);
+    const poster = art.headphone ?? art.right ?? '';
+    if (modelArtKey === poster) return;
+    modelArtKey = poster;
+    const image = new Image();
+    setAttr(image, 'src', poster || null);
+    image.alt = '';
+    deviceArt.replaceChildren(image);
   };
 
   const render = (): void => {

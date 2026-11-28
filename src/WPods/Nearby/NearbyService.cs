@@ -115,6 +115,14 @@ public sealed partial class NearbyService : IDisposable
         }
     }
 
+    internal AirPodsModel? GetObservedModel(ulong address)
+    {
+        lock (_lock)
+        {
+            return _pairs.GetValueOrDefault(address)?.ObservedModel;
+        }
+    }
+
     internal CaseBudBroadcast? GetCaseBudBroadcast(ulong address)
     {
         lock (_lock)
@@ -542,7 +550,8 @@ public sealed partial class NearbyService : IDisposable
                 CountAndLog(ref _drops, ref _dropWindowStart, "dropped (encrypted levels do not confirm the clear ones)");
                 return;
             }
-            pair.ObservedModel = Models.FromProximityId(Proximity.ModelId(data)) ?? pair.ObservedModel;
+            var previousModel = pair.ObservedModel;
+            pair.ObservedModel = Models.FromProximityId(Proximity.ModelId(data)) ?? previousModel;
             Battery caseSample = observed.Case;
             if (Proximity.HasDockedEarbudSignal(data, observed))
             {
@@ -558,7 +567,8 @@ public sealed partial class NearbyService : IDisposable
             bool wasBudInCase = pair.BudInCase;
             changed = Update(pair, data, model, batteries);
             caseChanged = caseSample.Percent is not null && StoreCaseReading(pair, caseSample, direct: false);
-            nearbyChanged = pair.Nearby != wasNearby || (!model.SingleBattery && (!wasPresent || wasOpen != pair.LidOpen))
+            nearbyChanged = pair.ObservedModel != previousModel || pair.Nearby != wasNearby ||
+                (!model.SingleBattery && (!wasPresent || wasOpen != pair.LidOpen))
                 || (pair.Nearby && pair.ObservedBatteries != observed);
             pair.ObservedBatteries = observed;
             if (!pair.Reconnect.Held && ((!wasOpen && pair.LidOpen) || (wasBudInCase && !pair.BudInCase)) && Models.FromModelNumber(pair.ModelNumber)?.SingleBattery != true)

@@ -19,7 +19,6 @@ const shippedPro3 = await bundledHardware(fileURLToPath(new URL('assets/parity-p
 const hardware = art?.hardware ?? shippedPro3;
 const modelArt = await bundledModels(fileURLToPath(new URL('assets/parity-models/', src)), inlineAsset);
 modelArt['AirPods Pro 3'] = shippedPro3;
-const posters = popups ? Object.fromEntries(Object.entries(popups).map(([model, art]) => [model, art.standard.poster])) : null;
 const file = (relative) => fileURLToPath(new URL(relative, src));
 const scriptLiteral = (value) => JSON.stringify(value).replaceAll('<', '\\u003c');
 const bundle = async (entry, define) => {
@@ -41,7 +40,6 @@ const [app, popup, css, host, popupHost, html, previewCss, controls, popupHtml, 
     PRO3_HOME_ART: JSON.stringify(hardware),
     AIRPODS_MODEL_ART: JSON.stringify(modelArt),
     OWNER_PREVIEW: JSON.stringify(process.argv.includes('--owner-preview')),
-    AIRPODS_HOME_POSTERS: JSON.stringify(posters),
     AIRPODS_CONNECT_MOTION: JSON.stringify(art?.connections ?? null),
     AIRPODS_WAITING_MOTION: JSON.stringify(art?.waiting ?? null),
     AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),

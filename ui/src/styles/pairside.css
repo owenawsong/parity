@@ -349,7 +349,6 @@ html[data-presentation='tray'] .wp-battery__art { height: 66px; }
 html[data-presentation='tray'] .wp-hero__visual { --hero-stage-size: 146px; }
 html[data-presentation='tray'] .wp-home__listening .wp-seg--icons .wp-seg__face { min-height: 50px; }
 
-.wp-hero__device-icon { display: none; }
 .wp-home .wp-hero.wp-hero--offline {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
@@ -358,20 +357,6 @@ html[data-presentation='tray'] .wp-home__listening .wp-seg--icons .wp-seg__face 
   padding: 18px 4px 20px;
   text-align: start;
 }
-.wp-hero--offline .wp-hero__device-icon {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  aspect-ratio: 1;
-  border-radius: 12px;
-  border: 1px solid var(--pairside-line);
-  background: color-mix(in srgb, var(--text-primary) 4%, transparent);
-  color: var(--text-secondary);
-}
-.wp-hero__device-icon .wp-icon { width: 23px; height: 23px; }
-.wp-hero__headphones-icon,
-.wp-hero--headphones .wp-hero__buds-icon { display: none; }
-.wp-hero--headphones .wp-hero__headphones-icon { display: block; }
 .wp-home .wp-hero--offline .wp-hero__id {
   align-items: flex-start;
   gap: 2px;
@@ -400,7 +385,6 @@ html[data-presentation='tray'] .wp-home .wp-hero.wp-hero--offline {
   gap: 10px;
   padding: 9px 0 4px;
 }
-html[data-presentation='tray'] .wp-hero--offline .wp-hero__device-icon { width: 38px; }
 
 html[data-desktop] .wp-titlebar__caps,
 html[data-desktop] .wp-titlebar:has(.wp-back[hidden]) { display: none; }

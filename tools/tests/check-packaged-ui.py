@@ -149,6 +149,60 @@ def check_model_pages(page, *, tracking, mic_side):
     page.locator('[data-destination="home"]').click()
 
 
+def unidentified_artwork(browser, web):
+    host = MAIN_HOST.replace(
+        "const send = (data) => receive?.({ data: structuredClone(data) });",
+        """const send = data => {
+          if (data.type === 'init') window.artInitial = structuredClone(data);
+          receive?.({data: structuredClone(data)});
+        }; window.artFixture = send;""",
+    )
+    page, errors = open_page(browser, web, host)
+    page.wait_for_function("() => window.artInitial?.state")
+    initial = page.evaluate("window.artInitial")
+    pair = {**initial["devices"][0], "model": "AirPods", "art": "airpods", "caps": [],
+            "conn": "notConnected", "batteries": None}
+
+    def show(**device):
+        page.evaluate("message => artFixture(message)", {
+            **initial, "devices": [{**pair, **device}], "state": None, "attached": None,
+            "desktopOnly": True,
+        })
+
+    hero = page.locator(".wp-hero")
+    buds = hero.locator(".wp-offline-buds img:visible")
+    show(name="AirPods")
+    expect_images(buds, ["classic-left.webp", "classic-right.webp"])
+    show(name="Sam’s AirPods Pro")
+    expect_images(buds, ["pro2-left.webp", "pro2-right.webp"])
+    expect(page.locator(".wp-home__listening")).to_be_hidden()
+    show(name="Sam’s AirPods Max")
+    expect_images(hero.locator(".wp-offline-poster img:visible"), ["max-headphone.webp"])
+    show(name="My earbuds", artModel="AirPods 3")
+    expect_images(buds, ["airpods3-left.webp", "airpods3-right.webp"])
+    show(name="AirPods Pro 3", model="AirPods 4", art="airpods4")
+    expect_images(buds, ["airpods4-left.webp", "airpods4-right.webp"])
+    show(name="Sam’s AirPods Pro 3", conn="elsewhere")
+    expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["case.webp"])
+    page.get_by_role("button", name="Settings", exact=True).click()
+    expect_images(page.locator(".wp-settings-product img:visible"), ["right.webp"])
+    assert not errors, errors
+    page.close()
+
+    popup_host = POPUP_HOST.replace(
+        "const send = (message) => receive?.({ data: structuredClone(message) });",
+        "const send = (message) => receive?.({ data: structuredClone(message) }); window.artOffer = send;",
+    )
+    page, errors = open_page(browser, web, popup_host, "popup.html", width=330)
+    page.evaluate("offer => { artOffer({type:'offers', offers:[offer]}); artOffer({type:'visibility', visible:true}); }", {
+        "id": pair["id"], "name": "Sam’s AirPods Pro", "art": "airpods", "state": "offer",
+        "batteries": dict.fromkeys(("left", "right", "case", "headphone")),
+    })
+    expect_images(page.locator(".wp-popup__artwork img:visible"), ["pro2-left.webp", "pro2-right.webp", "pro2-case.webp"])
+    assert not errors, errors
+    page.close()
+
+
 def nearby(browser, web):
     page, errors = open_page(browser, web, POPUP_HOST, "popup.html", width=330, reduced="no-preference")
     connect = page.get_by_role("button", name="Connect", exact=True)
@@ -1422,6 +1476,7 @@ if __name__ == "__main__":
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="msedge", args=["--mute-audio"])
         overview(browser, stage / "web")
+        unidentified_artwork(browser, stage / "web")
         nearby(browser, stage / "web")
         overview_connection(browser, stage / "web")
         if (stage / "web" / "local-pro3-intro.webm").is_file():
