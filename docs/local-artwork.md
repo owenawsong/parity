@@ -17,7 +17,7 @@ npm run build -- --local-pro3-art
 node preview/build.mjs --local-pro3-art
 ```
 
-The model importer can also use the catalog saved in `.build/pro3-reference/catalog.xml` if you omit `--catalog`. It downloads each model's assets and writes the processed media to the ignored `.build` folder. The local build and preview contain Apple artwork. Default builds use the fork's artwork. Confirm redistribution rights before publishing a build containing the Apple artwork.
+The model importer can also use the catalog saved in `.build/pro3-reference/catalog.xml` if you omit `--catalog`. It downloads each model's assets and writes the processed media to the ignored `.build` folder. The local build and preview use these assets. Official Setup packages use `tools/build-parity-setup.ps1 -IncludeDeviceArtwork` to include them. Source builds without the artwork use Parity's own renders. AirPods artwork and animations from Apple's catalog are used with permission in the official installer.
 
 ## Artwork packs
 

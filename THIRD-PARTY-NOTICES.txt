@@ -9,6 +9,11 @@ WPods itself is licensed under the GNU General Public License, version 3 (see LI
 Components
 ===============================================================================
 
+AirPods device artwork and animations (Parity release packages with device artwork)
+  Copyright: Apple Inc.
+  The Apple artwork and animations included in these packages are used with permission.
+  The GNU GPL covering the application code does not license those media files.
+
 NAudio.Wasapi and NAudio.Core 2.2.1 (Pairside live build)
   Files:     NAudio.Wasapi.dll, NAudio.Core.dll
   Copyright: Copyright (c) 2023 Mark Heath

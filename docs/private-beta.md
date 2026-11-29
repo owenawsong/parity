@@ -1,6 +1,6 @@
 # Parity 0.19 beta checklist
 
-Use the Parity 0.19.6 x64 Setup EXE from the [prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.6). The desktop app installs for the current user. The optional AirPods controls install Parity’s own Bluetooth service and reuse USB/IP if already installed and verified.
+Use the Parity 0.19.7 x64 Setup EXE from the [prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.7). The desktop app installs for the current user. The optional AirPods controls install Parity’s own Bluetooth service and reuse USB/IP if already installed and verified.
 
 ## Test setups
 

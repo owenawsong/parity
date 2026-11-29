@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Setup, [switch]$CheckUi)
+param([Parameter(Mandatory)][string]$Setup, [switch]$CheckUi, [string]$ArtworkPack)
 
 $ErrorActionPreference = 'Stop'
 $exe = (Get-Item -LiteralPath $Setup).FullName
@@ -39,8 +39,10 @@ if ($signature.Status -ne 'Valid' -or ($signature.SignerCertificate.SubjectName.
     (Get-FileHash -LiteralPath $driver).Hash -ne '38cad6d4432b52d5bb9409d9ad03b72fdffc4ada4cd3a48fbeCA1A2752A8518A') {
     throw 'The bundled USB/IP installer failed package verification.'
 }
-if ($CheckUi) {
-    & python (Join-Path $PSScriptRoot 'check-packaged-ui.py') $desktop
+if ($CheckUi -or $ArtworkPack) {
+    $uiArgs = @($desktop)
+    if ($ArtworkPack) { $uiArgs += (Resolve-Path -LiteralPath $ArtworkPack).Path }
+    & python (Join-Path $PSScriptRoot 'check-packaged-ui.py') @uiArgs
     if ($LASTEXITCODE) { throw 'The packaged UI check failed.' }
 }
 $sentinel = Join-Path $desktop 'unmanaged.txt'

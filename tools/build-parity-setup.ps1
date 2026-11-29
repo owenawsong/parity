@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$OutputPath,
-    [string]$RuntimeRoot
+    [string]$RuntimeRoot,
+    [switch]$IncludeDeviceArtwork
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,7 +13,8 @@ if ([IO.Path]::GetExtension($destination) -ne '.exe' -or (Test-Path -LiteralPath
 $build = Join-Path $root ('.build/parity-setup-' + [Guid]::NewGuid().ToString('N'))
 [IO.Directory]::CreateDirectory($build) | Out-Null
 $desktopArchive = Join-Path $build 'ParityDesktop.zip'
-& (Join-Path $PSScriptRoot 'build-pairside-live.ps1') -PackagePath $desktopArchive -RuntimeRoot $RuntimeRoot
+& (Join-Path $PSScriptRoot 'build-pairside-live.ps1') -PackagePath $desktopArchive -RuntimeRoot $RuntimeRoot `
+    -IncludeDeviceArtwork:$IncludeDeviceArtwork
 [xml]$project = Get-Content -Raw -LiteralPath (Join-Path $root 'src/WPods/WPods.csproj')
 $version = ($project.Project.PropertyGroup | Where-Object { $_.AssemblyName -eq 'Pairside' }).Version
 if ($version -notmatch '^\d+\.\d+\.\d+(\.\d+)?$') { throw 'Could not determine the Parity desktop version.' }

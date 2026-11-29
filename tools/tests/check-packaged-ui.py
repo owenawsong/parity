@@ -1,11 +1,13 @@
 """Exercise the UI extracted from Parity Setup using a simulated Bluetooth host."""
 
+import hashlib
 import json
 from pathlib import Path
 import re
 import sys
 import time
 from urllib.parse import unquote, urlsplit
+from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -31,6 +33,25 @@ MODELS = (
     ("AirPods Max 1", "max", "max-", OFF),
     ("AirPods Max 2", "max", "max-", ADAPTIVE_OFF),
 )
+
+
+def verify_artwork(web, pack):
+    with ZipFile(pack) as archive:
+        manifest = json.loads(archive.read("manifest.json"))
+        media = {name for name in archive.namelist() if name != "manifest.json"}
+        for model, art, _, _ in MODELS:
+            parts = ("headphone",) if art == "max" else ("left", "right", "case")
+            assert all(manifest["hardware"][model][part] in media for part in parts), model
+            assert manifest["popups"][model]["standard"]["video"] in media, model
+        for file in media:
+            with (web / file).open("rb") as installed, archive.open(file) as original:
+                assert hashlib.file_digest(installed, "sha256").digest() == hashlib.file_digest(original, "sha256").digest(), file
+    print(f"Setup bundled {len(media)} files matching the Owner Preview artwork pack byte for byte.")
+    return manifest
+
+
+def art_files(hardware, model, prefix, parts):
+    return [hardware.get(model, {}).get(part, f"{prefix}{part}.webp") for part in parts]
 
 
 def open_page(browser, web, host, filename="index.html", width=520, reduced="reduce"):
@@ -59,7 +80,7 @@ def expect_images(images, expected_files):
     images.evaluate_all("images => Promise.all(images.map(image => image.decode()))")
 
 
-def overview(browser, web):
+def overview(browser, web, hardware):
     host = MAIN_HOST.replace(
         "const send = (data) => receive?.({ data: structuredClone(data) });",
         """const send = (data) => {
@@ -101,7 +122,7 @@ def overview(browser, web):
         send({**initial, "devices": [device], "state": state})
         hero = page.locator(".wp-hero--controls")
         expect(hero).to_be_visible()
-        expect_images(hero.locator("img.wp-battery__art:visible"), [f"{prefix}{part}.webp" for part in parts])
+        expect_images(hero.locator("img.wp-battery__art:visible"), art_files(hardware, model, prefix, parts))
         labels = page.locator(".wp-home__listening:visible label:visible input[name=nc]")
         actual = labels.evaluate_all("fields => fields.map(field => field.value)")
         assert tuple(actual) == modes, (model, actual, modes)
@@ -119,9 +140,9 @@ def overview(browser, web):
         expect(offline.get_by_role("button", name="Connect", exact=True)).to_be_visible()
         expect(page.locator(".wp-recovery")).to_be_hidden()
         if art == "max":
-            expect_images(offline.locator(".wp-offline-poster img:visible"), ["max-headphone.webp"])
+            expect_images(offline.locator(".wp-offline-poster img:visible"), art_files(hardware, model, prefix, parts))
         else:
-            expect_images(offline.locator(".wp-offline-buds img:visible"), [f"{prefix}left.webp", f"{prefix}right.webp"])
+            expect_images(offline.locator(".wp-offline-buds img:visible"), art_files(hardware, model, prefix, ("left", "right")))
         expect(page.locator(".wp-overview-dashboard")).to_be_hidden()
         expect(page.locator(".wp-activity")).to_be_hidden()
     assert not errors, errors
@@ -149,7 +170,7 @@ def check_model_pages(page, *, tracking, mic_side):
     page.locator('[data-destination="home"]').click()
 
 
-def unidentified_artwork(browser, web):
+def unidentified_artwork(browser, web, hardware, waiting):
     host = MAIN_HOST.replace(
         "const send = (data) => receive?.({ data: structuredClone(data) });",
         """const send = data => {
@@ -179,17 +200,25 @@ def unidentified_artwork(browser, web):
     show(name="Sam’s AirPods Max")
     expect_images(hero.locator(".wp-offline-poster img:visible"), ["max-headphone.webp"])
     show(name="My earbuds", artModel="AirPods 3")
-    expect_images(buds, ["airpods3-left.webp", "airpods3-right.webp"])
+    expect_images(buds, art_files(hardware, "AirPods 3", "airpods3-", ("left", "right")))
     show(name="AirPods Pro 3", model="AirPods 4", art="airpods4")
-    expect_images(buds, ["airpods4-left.webp", "airpods4-right.webp"])
+    expect_images(buds, art_files(hardware, "AirPods 4", "airpods4-", ("left", "right")))
     show(name="Sam’s AirPods Pro 3", conn="elsewhere")
     expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["parity-pro3-case.webp"])
-    show(name="Sam’s AirPods Pro 3", model="AirPods Pro 3", art="pro", conn="elsewhere", caseOpen=True)
-    expect_images(hero.locator(".wp-hero__visual .wp-hero__art--open:visible"), ["parity-pro3-case-open.webp"])
-    show(name="Sam’s AirPods Pro 3", model="AirPods Pro 3", art="pro", conn="elsewhere", caseOpen=False)
-    expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), ["parity-pro3-case.webp"])
+    pro3 = {"name": "Sam’s AirPods Pro 3", "model": "AirPods Pro 3", "art": "pro"}
+    show(**pro3, conn="notConnected")
+    pro3_case = art_files(hardware, "AirPods Pro 3", "parity-pro3-", ("case",))
+    if waiting:
+        poster = waiting["AirPods Pro 3"]["poster"]
+        show(**pro3, conn="elsewhere", caseOpen=True)
+        expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), [poster])
+    else:
+        show(**pro3, conn="elsewhere", caseOpen=True)
+        expect_images(hero.locator(".wp-hero__visual .wp-hero__art--open:visible"), ["parity-pro3-case-open.webp"])
+        show(**pro3, conn="elsewhere", caseOpen=False)
+        expect_images(hero.locator(".wp-hero__visual img.wp-hero__art:visible"), pro3_case)
     page.get_by_role("button", name="Settings", exact=True).click()
-    expect_images(page.locator(".wp-settings-product img:visible"), ["parity-pro3-right.webp"])
+    expect_images(page.locator(".wp-settings-product img:visible"), art_files(hardware, "AirPods Pro 3", "parity-pro3-", ("right",)))
     assert not errors, errors
     page.close()
 
@@ -207,15 +236,24 @@ def unidentified_artwork(browser, web):
     page.close()
 
 
-def nearby(browser, web):
+def nearby(browser, web, popups):
     page, errors = open_page(browser, web, POPUP_HOST, "popup.html", width=330, reduced="no-preference")
     connect = page.get_by_role("button", name="Connect", exact=True)
     for model, art, prefix, _ in MODELS:
         page.evaluate("message => window.postMessage(message, '*')",
                       {"latchwavePopup": True, "model": model, "art": art, "simulate": True})
         expect(connect).to_be_visible()
-        expect_images(page.locator(".wp-popup__artwork img:visible"),
-                      [f"{prefix}{part}.webp" for part in (("headphone",) if art == "max" else ("left", "right", "case"))])
+        if popups:
+            video = page.locator(".wp-popup__artwork video")
+            clip = popups[model]["standard"]["video"]
+            expect(video).to_have_attribute("src", f"./{clip}")
+            page.wait_for_function("""() => {
+              const video = document.querySelector('.wp-popup__artwork video');
+              return video && video.currentTime > 0 && !video.hidden;
+            }""")
+        else:
+            expect_images(page.locator(".wp-popup__artwork img:visible"),
+                          [f"{prefix}{part}.webp" for part in (("headphone",) if art == "max" else ("left", "right", "case"))])
         connect.click()
         expect(page.locator('.wp-popup__offer[data-state="connecting"]')).to_be_visible()
         expect(page.get_by_role("button", name="Cancel", exact=True)).to_be_visible()
@@ -260,7 +298,7 @@ def overview_connection(browser, web):
     page.close()
 
 
-def overview_motion_handoff(browser, web):
+def overview_motion_handoff(browser, web, opening_file):
     host = MAIN_HOST.replace(
         "const send = (data) => receive?.({ data: structuredClone(data) });",
         """const send = data => {
@@ -292,7 +330,7 @@ def overview_motion_handoff(browser, web):
           for (const [video, callback] of openingFrames) requestFrame.call(video, callback);
           return playOriginal.call(window.delayedOpening);
         };
-    """
+    """.replace("local-pro3-intro", opening_file)
     page, errors = open_page(browser, web, host, reduced="no-preference", width=530)
     page.wait_for_function("window.motionInitial?.state")
     initial = page.evaluate("motionInitial")
@@ -1237,7 +1275,7 @@ def device_information(browser, web):
     page.close()
 
 
-def device_switch(browser, web):
+def device_switch(browser, web, hardware):
     host = MAIN_HOST.replace(
         "const send = (data) => receive?.({ data: structuredClone(data) });",
         """const send = (data) => {
@@ -1337,7 +1375,7 @@ def device_switch(browser, web):
     page.get_by_role("menuitemradio", name=re.compile(re.escape(pro["name"]))).click()
     failed = page.locator(".wp-hero--offline")
     expect(failed.get_by_role("status")).to_have_text("AirPods controls couldn’t connect.")
-    expect_images(failed.locator(".wp-offline-buds img:visible"), ["parity-pro3-left.webp", "parity-pro3-right.webp"])
+    expect_images(failed.locator(".wp-offline-buds img:visible"), art_files(hardware, "AirPods Pro 3", "parity-pro3-", ("left", "right")))
     failed.get_by_role("button", name="Retry controls").click()
     assert page.evaluate("commands.findLast(c => c.type === 'connect').id") == pro["id"]
     assert not page.evaluate("commands.some(c => c.type === 'disconnect' || c.type === 'reconnect')")
@@ -1472,19 +1510,23 @@ def device_switch(browser, web):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Pass the desktop directory extracted by Parity Setup --verify-package.")
+    if len(sys.argv) not in (2, 3):
+        raise SystemExit("Pass the desktop directory extracted by Parity Setup --verify-package and optionally the reference artwork ZIP.")
     stage = Path(sys.argv[1]).resolve()
     if not (stage / "parity-installed.json").is_file():
         raise SystemExit("Expected a desktop directory extracted by Setup.")
+    web = stage / "web"
+    artwork = verify_artwork(web, Path(sys.argv[2])) if len(sys.argv) == 3 else {}
+    hardware = artwork.get("hardware", {})
     with sync_playwright() as playwright:
         browser = playwright.chromium.launch(channel="msedge", args=["--mute-audio"])
-        overview(browser, stage / "web")
-        unidentified_artwork(browser, stage / "web")
-        nearby(browser, stage / "web")
-        overview_connection(browser, stage / "web")
-        if (stage / "web" / "local-pro3-intro.webm").is_file():
-            overview_motion_handoff(browser, stage / "web")
+        overview(browser, web, hardware)
+        unidentified_artwork(browser, web, hardware, artwork.get("waiting", {}))
+        nearby(browser, web, artwork.get("popups", {}))
+        if artwork:
+            overview_motion_handoff(browser, web, artwork["waiting"]["AirPods Pro 3"]["intro"])
+        else:
+            overview_connection(browser, web)
         overview_registration(browser, stage / "web")
         onboard_equalizer(browser, stage / "web")
         audio_workspaces(browser, stage / "web")
@@ -1497,5 +1539,5 @@ if __name__ == "__main__":
         pc_equalizer(browser, stage / "web")
         docked_batteries(browser, stage / "web")
         device_information(browser, stage / "web")
-        device_switch(browser, stage / "web")
+        device_switch(browser, web, hardware)
     print(f"Packaged UI passed first run, offline recovery, battery artwork, listening modes, and Nearby for {len(MODELS)} model profiles.")

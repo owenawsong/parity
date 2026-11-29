@@ -1,11 +1,13 @@
 param(
     [string]$RuntimeRoot,
     [string]$PackagePath,
-    [switch]$OwnerPreview
+    [switch]$OwnerPreview,
+    [switch]$IncludeDeviceArtwork
 )
 
 $ErrorActionPreference = 'Stop'
 if ($OwnerPreview -and $PackagePath) { throw 'The owner preview is available only in a local desktop build.' }
+if ($IncludeDeviceArtwork -and !$PackagePath) { throw 'Use -IncludeDeviceArtwork with -PackagePath.' }
 $rootPath = Split-Path -Parent $PSScriptRoot
 $runtimeFiles = @(
     'wpods_native.dll', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
@@ -44,6 +46,7 @@ if ($PackagePath) {
     [IO.Directory]::CreateDirectory($bundle) | Out-Null
     $publishPath = Join-Path $bundle 'app'
     $uiArgs = @("--fresh-output=$packageWeb")
+    if ($IncludeDeviceArtwork) { $uiArgs += '--local-pro3-art' }
     $publishArgs += @('-p:ParityBluetooth=true', "-p:ParityPackageWeb=$packageWeb", '--artifacts-path', (Join-Path $stage 'artifacts'), '-p:DebugSymbols=false', '-p:DebugType=None')
 }
 
