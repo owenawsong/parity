@@ -165,11 +165,19 @@ internal sealed class EarMediaTransport
             // Wake on that event, with a fallback for silent status changes and
             // wear cancellation. Leave time in the request budget for verification.
             long settleUntil = Environment.TickCount64 + 1200;
-            while (Environment.TickCount64 < settleUntil && !timeout.IsCancellationRequested && stillWanted() && !watch.Invalid &&
-                target.GetPlaybackInfo()?.PlaybackStatus is Status.Changing or Status.Playing)
+            while (Environment.TickCount64 < settleUntil && !timeout.IsCancellationRequested && stillWanted() && !watch.Invalid)
             {
-                if (await Task.WhenAny(watch.PauseReported, Task.Delay(60, timeout.Token)).ConfigureAwait(false) == watch.PauseReported)
-                    break;
+                var status = target.GetPlaybackInfo()?.PlaybackStatus;
+                if (status is not (Status.Changing or Status.Playing)) break;
+                // PauseReported is a one-shot wakeup. It may predate a later
+                // Changing state, so poll until that transition settles. Playing
+                // after a confirmed pause may be a user action.
+                if (watch.PauseReported.IsCompleted)
+                {
+                    if (status == Status.Playing) break;
+                    await Task.Delay(60, timeout.Token).ConfigureAwait(false);
+                }
+                else await Task.WhenAny(watch.PauseReported, Task.Delay(60, timeout.Token)).ConfigureAwait(false);
             }
             if (!stillWanted() || watch.Invalid) return Skip("playback changed while waiting for pause");
             if (target.GetPlaybackInfo()?.PlaybackStatus != Status.Paused) return Skip("player is no longer paused");

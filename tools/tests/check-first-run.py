@@ -23,8 +23,7 @@ def open_first_run(browser, web, suite, width, height):
           queueMicrotask(() => onCommand(command));
         },""",
     )
-    page, errors = suite["open_page"](browser, web, host, width=width)
-    page.set_viewport_size({"width": width, "height": height})
+    page, errors = suite["open_page"](browser, web, host, width=width, height=height)
     return page, errors
 
 

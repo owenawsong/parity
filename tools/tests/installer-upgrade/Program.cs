@@ -76,6 +76,24 @@ internal static class UpgradeFixtures
             "A malformed revision was accepted or exposed in the result.");
         Assert(AdapterCheck.Describe(new[] { @"USB\VID_2357&PID_0604&REV_0300" }, false, true).State == AdapterCheck.Result.Unavailable,
             "An incomplete probe reported the adapter as identified.");
+        const string generic = @"USB\VID_2357&PID_0604&MI_00";
+        const string reported = @"USB\VID_2357&PID_0604&REV_0200&MI_00";
+        const string later = @"USB\VID_2357&PID_0604&REV_0300&MI_00";
+        Assert(AdapterCheck.SelectHardwareId(new[] { generic, reported.ToLowerInvariant() }, "") == reported,
+            "Missed a reported revision after a generic hardware ID.");
+        Assert(AdapterCheck.SelectHardwareId(new[] { generic, later, reported }, "") == generic,
+            "Conflicting revisions must keep the missing revision warning.");
+        Assert(AdapterCheck.SelectHardwareId(new[] { generic, later.Replace("MI_00", "MI_01"),
+            later.Replace("0604", "1234"), later + @"\private" }, "") == generic,
+            "Inferred a revision from an unrelated USB function, model or instance.");
+        var single = AdapterCheck.Describe(new[] { later }, false, false);
+        Contains(single.Detail, "2357:0604 rev 0300");
+        Contains(single.Detail, "Compatibility is unconfirmed");
+        var risk = AdapterCheck.Describe(new[] { reported }, false, false);
+        var pair = AdapterCheck.Describe(new[] { reported, later }, false, false);
+        Assert(!AdapterCheck.SameCandidates(risk, pair), "A second candidate was hidden behind the same warning.");
+        Assert(AdapterCheck.SameCandidates(pair, AdapterCheck.Describe(new[] { later, reported }, false, false)),
+            "Enumeration order changed consent.");
         Console.WriteLine("Read-only radio probe returned " + AdapterCheck.Detect().State + ".");
 
         var earlier = Choices(true, OlderDesktop, true, OlderControls, State.Running);

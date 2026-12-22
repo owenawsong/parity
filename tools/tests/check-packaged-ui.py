@@ -104,8 +104,8 @@ def art_files(hardware, model, parts):
     return [hardware[model][part] for part in parts]
 
 
-def open_page(browser, web, host, filename="index.html", width=520, reduced="reduce", scale=1):
-    page = browser.new_page(viewport={"width": width, "height": 644}, reduced_motion=reduced, device_scale_factor=scale)
+def open_page(browser, web, host, filename="index.html", width=520, reduced="reduce", scale=1, height=644):
+    page = browser.new_page(viewport={"width": width, "height": height}, reduced_motion=reduced, device_scale_factor=scale)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 

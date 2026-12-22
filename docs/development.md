@@ -30,7 +30,7 @@ Use the following commands with a local copy of the reviewed runtime and the mat
 
 ```powershell
 $runtime = ./tools/stage-parity-runtime.ps1 -Source $reviewedFiles -Receipt $sourceInstaller
-$setup = 'dist/Parity-0.33.0-Setup-x64.exe'
+$setup = 'dist/Parity-0.33.2-Setup-x64.exe'
 ./tools/build-parity-setup.ps1 -OutputPath $setup -RuntimeRoot $runtime -VerifyRuntime
 ./tools/tests/check-parity-setup.ps1 -Setup $setup -CheckUi -VerifyRuntime -PreviousDesktop $previous -CandidateZip $candidateZip
 ./tools/tests/check-setup-layout.ps1 -OutputDirectory .build/setup-layout
@@ -38,7 +38,17 @@ $setup = 'dist/Parity-0.33.0-Setup-x64.exe'
 
 For a signed release, pass `-SigningThumbprint` with the chosen publisher certificate to the build command. Use the Windows SDK with SignTool and a code-signing certificate in the current user’s Personal store. The script verifies signed components and timestamps before packaging. Unsigned builds are for testing. Compare the final SHA-256 sidecar with the downloaded Setup. Confirm the tag, version and publisher on the downloaded file.
 
-The manual update check expects the tag `v0.33.0` and both `Parity-0.33.0-Setup-x64.exe` and `Parity-0.33.0-Setup-x64.exe.sha256`. Change all three together for another version. Only published releases are visible to the app.
+0.33.2 is a private candidate. Its bundled USB/IP driver signature was verified. Setup itself is unsigned. Physical adapter and listening tests are pending.
+
+For 0.33.1 onward, the manual checker requires a published, non-draft GitHub release with three matching uploads. For tag `v0.33.2` the required names are
+
+- `Parity-0.33.2-Setup-x64.exe`
+- `Parity-0.33.2-Setup-x64.exe.sha256`
+- `Parity-0.33.2-source.zip`
+
+Each must have state `uploaded`, a plausible size and SHA-256 digest metadata. Upload the source archive explicitly. GitHub’s automatic source links do not count. Earlier tags such as `v0.33.0` require only the matching installer and checksum. Preview releases require **Include previews (beta)**.
+
+Run `dotnet run --project tools/tests/parity-releases` for offline feed tests. The `a2dp-recovery` and `wear-playback` projects under `tools/tests` cover delayed microphone commands and playback on reinsertion. Use [the beta checklist](private-beta.md) to test actual devices.
 
 For a layout review, run the following commands from the repository root after a desktop build. Use an output folder for each run. The first two commands save screenshots and check for clipping, overflow and accessibility issues across the main pages and the call, recovery and update flows. The third measures cold and repeated navigation, rapid switching, reversing a disclosure and updates while a panel is hidden.
 
