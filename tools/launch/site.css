@@ -54,7 +54,13 @@ iframe{display:block;border:0;transform-origin:left top;color-scheme:dark}
 .tabs button{color:#c2c5cc;padding:9px clamp(9px,1vw,15px);line-height:1.4;font-weight:550;font-size:14px;border-radius:100px}
 .tabs button:hover{background:#202127;color:white}
 .tabs button[aria-pressed=true]{background:#2d2f36;color:white}
-.sample{font-size:13px;color:#aeb1bd;white-space:nowrap;padding-right:2px}
+.demo-tools{margin-left:auto;display:flex;align-items:center;gap:3px}
+#share,#reset{position:static;flex:none;width:36px;height:36px;display:grid;place-items:center;border-radius:50%;color:#b6bac5;background:transparent}
+#share svg{width:18px;height:18px}
+#share:hover,#reset:hover{background:#24262b;color:white}
+#manual-share{display:flex;gap:10px;align-items:center;padding:8px 0;color:var(--link)}
+#demo-url{min-width:0;flex:1;background:#17181d;color:var(--ink);font:inherit;font-size:14px;border:1px solid #41434c;border-radius:8px;padding:10px}
+#share-close{padding:10px 6px;font-weight:600}
 #toast{z-index:4;position:fixed;max-width:min(410px,90vw);bottom:18px;left:50%;transform:translate(-50%,12px);background:#f5f6fc;color:var(--body);padding:14px 21px;font-size:15px;font-weight:540;border-radius:14px;box-shadow:0 8px 30px #0004;opacity:0;pointer-events:none;transition:opacity .2s,transform .2s}
 #toast.visible{opacity:1;transform:translate(-50%,0)}
 .details{display:grid;grid-template-columns:repeat(3,1fr);gap:5%;border-top:1px solid var(--line);padding:72px 0 90px}
@@ -93,7 +99,13 @@ select{background:#25272e;font-size:18px;font-weight:570;padding:11px 14px;borde
 #proof{margin-top:8px}
 .guide{max-width:430px;margin:14px 0}
 .install{align-items:start;padding:112px 0}
-.install .primary{margin:26px 0 16px}
+.install a.primary{display:inline-flex;margin:26px 0 12px;color:#0a0b0d}
+.install .privacy{max-width:46ch;margin-bottom:18px;color:var(--soft);font-size:14px}
+.availability{margin-top:32px;border-top:1px solid var(--line);padding-top:26px}
+.availability h3{font-weight:600;font-size:19px;letter-spacing:-.025em;margin-bottom:9px}
+.release-links{display:flex;align-items:center;flex-wrap:wrap;gap:14px 22px}
+#check{background:#23252b;color:#f5f6fc;padding:10px 17px;border-radius:28px;font-weight:590}
+#check:hover{background:#343740}
 #status{font-size:15px;max-width:410px;margin-bottom:14px;min-height:3em}
 .setup>div,details{border-bottom:1px solid var(--line);padding:20px 0}
 .setup h3{margin-bottom:6px}
@@ -112,7 +124,6 @@ footer p a{text-decoration:underline}
 .intro{padding-bottom:65px}
 .lead{max-width:20em}
 .stage{height:52vw;min-height:490px}
-#reset{right:7px;bottom:7px;width:29px;height:29px}
 }
 @media(max-width:900px){
 .wrap{width:90%}
@@ -153,8 +164,6 @@ h1{font-size:clamp(41px,12.4vw,74px);margin:13px auto 14px}
 .screen{border-radius:7px}
 .tabs button{font-size:14px;padding:9px 12px}
 .demo-footer{justify-content:center;position:relative}
-#reset{bottom:6px;right:5px;background:#0b0c12a6;width:28px;height:28px}
-.sample{width:100%;text-align:center}
 #toast{width:max-content}
 .details{padding-top:42px}
 select{width:100%}
@@ -165,12 +174,11 @@ nav{gap:12px;font-size:13px}
 .actions .primary{padding:0 13px}
 .tabs button{font-size:13px;padding:9px}
 }
-#reset,#reset:hover{position:static;flex:none;background:transparent;color:#b6bac5}
-#reset:hover{background:#24262b;color:white}
-.sample{margin-left:auto}
 @media(max-width:1150px) and (min-width:901px),(max-width:610px){
-.demo-footer{justify-content:center;gap:5px}.sample{margin:0;order:3;flex-basis:100%;text-align:center}
+.demo-footer{justify-content:space-between;gap:5px}
 .tabs button{padding-inline:9px}
 }
-@media(max-width:375px){.tabs button{padding-inline:7px}}
+@media(max-width:405px){.tabs button{padding-inline:6px;font-size:13px}#share,#reset{width:32px;height:36px}.demo-tools{gap:1px}}
+@media(max-width:355px){.tabs button{padding-inline:4px;font-size:12px}.wordmark{font-size:19px;gap:5px}nav{gap:10px;font-size:12px}}
+@media(max-width:315px){.demo-footer{justify-content:center}.demo-tools{margin:0}.nav{flex-wrap:wrap;height:auto;padding-block:12px;gap:6px}}
 @media(prefers-reduced-motion:reduce){:root{scroll-behavior:auto}*{transition:none!important}}

@@ -304,12 +304,36 @@ def run(browser,root,out,offline,digest,sidecar,origin):
         page.wait_for_timeout(330)
         page.screenshot(path=out/(mode+'-phone.png'))
         page.set_viewport_size({'width':1280,'height':880})
-        for target in ['audioMotion','home','micSetup','tray']:
-            page.goto(base+'?demo='+target+'#experience')
+        for target in ['audioMotion','home','micSetup','controls','windows','pulse','tray']:
+            page.goto(base+'?demo='+target+'&campaign=PRIVATE#experience')
             page.locator('#screen.ready').wait_for()
             f=page.frames[1]
             if target=='tray':expect(f.locator('html')).to_have_attribute('data-presentation','tray')
             else:expect(f.locator('[data-destination='+target+']')).to_have_attribute('aria-current','page')
+            share=page.locator('#share')
+            if offline:
+                expect(share).to_be_hidden()
+            else:
+                # Use a local clipboard substitute so no system clipboard access is needed.
+                expect(share).to_be_visible()
+                page.evaluate("""() => {
+                    document.querySelector('#usb').value='PRIVATE';
+                    Object.defineProperty(navigator, 'clipboard', {configurable:true,
+                      value:{writeText:async url=>{window.testLink=url}}});
+                }""")
+                share.click()
+                expected='https://owenawsong.github.io/parity/?demo='+target+'#experience'
+                assert page.evaluate('window.testLink')==expected
+                if target=='tray':
+                    page.evaluate("() => {navigator.clipboard.writeText=async()=>{throw new Error('declined')}}")
+                    share.click()
+                    expect(page.locator('#demo-url')).to_have_value(expected)
+                    page.locator('#demo-url').press('Escape')
+                    expect(page.locator('#manual-share')).to_be_hidden()
+                    expect(share).to_be_focused()
+        for selector,form in [('#volunteer','adapter_report'),('#feedback','demo_feedback')]:
+            expect(page.locator(selector)).to_have_attribute('href','https://github.com/owenawsong/parity/issues/new?template='+form+'.yml')
+            assert (Path(__file__).resolve().parents[2]/'.github'/'ISSUE_TEMPLATE'/(form+'.yml')).is_file()
         # Preserve cold navigation to and from a local credits page, including after
         # the first demo has already been reset. This uncovered an empty frame in Edge.
         prefix='./web/' if offline else './'

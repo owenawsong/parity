@@ -78,7 +78,6 @@ const site = (hosted) => htmlPart('index.html').replaceAll('%%LOGO%%',asData(pat
   .replace('%%DATA%%',()=>JSON.stringify({
     page:child+(hosted?'<script src="./ui.js"></script>':'<script>'+scriptText(main)+'</script>')+'</body></html>',
     art:hosted ? Object.fromEntries(Object.keys(art).map(name=>[name,'./art/'+name])) : art,
-    sheet:asData(path.join(root,'docs/media/overview.webp')),
   }).replaceAll('<','\\u003c'));
 fs.mkdirSync(path.join(out,'web','art'),{recursive:true});
 fs.writeFileSync(path.join(out,'index.html'),site(false));

@@ -26,7 +26,7 @@
 <a class="skip" href="#experience">Skip to interactive preview</a>
 <header><div class="wrap nav">
 <a class="wordmark" href="#start"><img alt="" width="32" height="32" src="%%LOGO%%">Parity</a>
-<nav aria-label="Main"><a href="#experience" data-focus-preview>Try it</a><a href="#models">Compatibility</a><a href="#install">Get Parity</a><a class="external" href="https://github.com/owenawsong/parity" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a></nav>
+<nav aria-label="Main"><a href="#experience" data-focus-preview>Try it</a><a href="#models">Compatibility</a><a href="#install">Windows beta</a><a class="external" href="https://github.com/owenawsong/parity" target="_blank" rel="noopener">GitHub <span aria-hidden="true">↗</span></a></nav>
 </div></header>
 <main id="start">
 <section class="hero wrap" aria-labelledby="headline">
@@ -34,8 +34,8 @@
 <div class="meta"><span class="win" aria-hidden="true"><i></i><i></i><i></i><i></i></span>Windows 11 <span>·</span> Free &amp; open source</div>
 <h1 id="headline">Your AirPods.<br>On Windows.</h1>
 <p class="lead">Check each battery, switch noise modes and skip tracks from the Windows tray.</p>
-<div class="actions"><a href="#experience" id="start-demo" class="primary">Try the demo <span aria-hidden="true">→</span></a><a href="#install" class="plain">Get Parity <span aria-hidden="true">↓</span></a></div>
-<p class="tour-label">Sample data · No audio or install</p>
+<div class="actions"><a href="#experience" id="start-demo" class="primary">Try the demo <span aria-hidden="true">→</span></a><a href="#install" class="plain">Windows beta <span aria-hidden="true">↓</span></a></div>
+<p class="tour-label">Interactive preview · Sample data · No audio</p>
 </div>
 <div id="experience" class="experience" role="region" aria-label="Try Parity" tabindex="-1">
 <div class="stage" id="stage">
@@ -47,12 +47,15 @@
 </div>
 <div class="demo-footer"><div class="tabs" role="group" aria-label="Choose a preview">
 <button data-tab="home" aria-pressed="true">Overview</button><button data-tab="tray" aria-pressed="false">Quick controls</button><button data-tab="audioMotion" aria-pressed="false">Sound</button>
-</div><span class="sample" role="status">Sample data · No audio</span><button title="Restart the demo" aria-label="Restart the demo" id="reset" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 1.4 7M4 4v6h6"/></svg></button></div>
+</div><span class="demo-tools">
+<button title="Copy link to this view" aria-label="Copy link to this view" id="share" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 15 6-6M10 7l2.6-2.6a5 5 0 0 1 7 7L17 14M14 17l-2.6 2.6a5 5 0 0 1-7-7L7 10"/></svg></button>
+<button title="Restart the demo" aria-label="Restart the demo" id="reset" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 1.4 7M4 4v6h6"/></svg></button></span></div>
+<div id="manual-share" hidden><label for="demo-url">Link to this view</label><input id="demo-url" readonly><button type="button" id="share-close">Done</button></div>
 </div>
 <p id="toast" role="status" aria-live="polite"></p>
 </section>
 <section class="details wrap" id="features" aria-label="Highlights">
-<div><h2>From the tray.</h2><p>See the charge on both earbuds and the case. Set an alert for when they're both ready. A quiet case shows the age of its last reading.</p><button data-tour="tray">Open Quick controls <span aria-hidden="true">↑</span></button></div>
+<div><h2>Ready together.</h2><p>Left at 78%, right at 64%. Want a reminder when both reach 80%? Try setting a charge alert in the demo.</p><button data-tour="home">Try it in Overview <span aria-hidden="true">↑</span></button></div>
 <div><h2>For the next track.</h2><p>Adjust three EQ bands on supported AirPods. Choose Fixed or Head Tracked for a virtual room rendered on the PC.</p><button data-tour="audioMotion">Try the EQ <span aria-hidden="true">↑</span></button></div>
 <div><h2>Into a call.</h2><p>Keep listening on AirPods while a laptop or USB mic handles calls. Switch the Windows call input back when you’re done.</p><button data-tour="micSetup">Explore Microphone <span aria-hidden="true">↑</span></button></div>
 </section>
@@ -74,11 +77,15 @@
 </div>
 </div></section>
 <section class="install wrap" id="install">
-<div><div class="sup">Windows 11 · x64</div><h2>Get Parity.</h2>
-<p class="lead">The browser tour uses the 0.33 interface and a simulated pair. It can’t change your sound, access your mic or connect to Bluetooth.</p>
-<button id="check" class="primary" type="button">Check for 0.33.1 on GitHub <span aria-hidden="true">↗</span></button>
-<p id="status" role="status" aria-live="polite">Preview build. Check availability before installing. Earlier releases have different features.</p>
-<a id="releases" href="https://github.com/owenawsong/parity/releases" target="_blank" rel="noopener">Browse all releases <span aria-hidden="true">↗</span></a></div>
+<div><div class="sup">Windows 11 · x64</div><h2>Help test Parity.</h2>
+<p class="lead">We’re testing how different AirPods and Bluetooth adapters handle calls, music and reconnects. Tell us what you use. You can volunteer before installing anything.</p>
+<a id="volunteer" class="primary" href="https://github.com/owenawsong/parity/issues/new?template=adapter_report.yml" target="_blank" rel="noopener">Volunteer on GitHub <span aria-hidden="true">↗</span></a>
+<p class="privacy">GitHub replies are public. Leave out contact details, serial numbers and logs.</p>
+<a id="feedback" href="https://github.com/owenawsong/parity/issues/new?template=demo_feedback.yml" target="_blank" rel="noopener">Give feedback on the demo <span aria-hidden="true">↗</span></a>
+<div class="availability"><h3>Windows download</h3>
+<p id="status" role="status" aria-live="polite">The demo shows 0.33.1, a preview build. Older downloads have different features.</p>
+<div class="release-links"><button id="check" type="button">Check availability</button>
+<a id="releases" href="https://github.com/owenawsong/parity/releases" target="_blank" rel="noopener">All releases <span aria-hidden="true">↗</span></a></div></div></div>
 <div class="setup">
 <h3>Two ways to install</h3>
 <div><h4>Desktop app only</h4><p>Start here to keep your current Bluetooth setup. Windows handles pairing and playback. This option skips the service needed for full AirPods controls.</p></div>

@@ -7,9 +7,11 @@
 
 **AirPods controls in the Windows tray.** Check each battery, switch listening modes and control your music in one place. Open Sound to tune compatible AirPods, or pick a laptop mic for calls while your music stays on your earbuds.
 
-**[Try the interactive preview](https://owenawsong.github.io/parity/)** · [Check my setup](#install) · [Windows releases](https://github.com/owenawsong/parity/releases) · [Get help](docs/help.md)
+**[Try the interactive preview](https://owenawsong.github.io/parity/)** · [Volunteer for the Windows beta](docs/beta.md) · [Check my setup](#install) · [Get help](docs/help.md)
 
-Free and open source for **Windows 11 x64**. The browser preview runs the 0.33 interface with sample data and no audio. It never connects to your devices. Check the tag in Releases before installing, as older builds differ from the tour.
+Free and open source for **Windows 11 x64**. The interactive preview runs the 0.33 interface with sample data, without playing audio or accessing your devices. The [published Windows builds](https://github.com/owenawsong/parity/releases) are versioned separately. Check the tag before downloading.
+
+**Try it in a minute.** One earbud is at 78% and the other is at 64%. Can you set an alert for when both reach 80%? [Open Overview](https://owenawsong.github.io/parity/?demo=home#experience) · [Tell us how it went](https://github.com/owenawsong/parity/issues/new?template=demo_feedback.yml)
 
 > **Before installing** · Setup is unsigned. Full controls need a compatible USB Bluetooth radio, administrator approval and the bundled service and [USB/IP driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1). Bluetooth devices may briefly disconnect. [Check your adapter](https://owenawsong.github.io/parity/#models) or [read the setup guide](docs/bluetooth-compatibility.md).
 

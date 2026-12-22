@@ -1,0 +1,36 @@
+name: Browser demo feedback
+description: Try the battery alert, share what was clear, or report a problem in the web preview.
+title: "[Demo] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Try [the interactive preview](https://owenawsong.github.io/parity/?demo=home#experience). It uses sample data and has no audio, device connection, or real charge notifications.
+        This issue is public. Please omit contact information, personal details, device identifiers, and any private screenshots.
+  - type: dropdown
+    id: alert-task
+    attributes:
+      label: Could you set an alert for both earbuds at 80%?
+      description: Start from Overview and try to set this up on your own. Choose the outcome that best describes your attempt.
+      options:
+        - Yes, without help
+        - Yes, after trying a few places
+        - I found the single-ear alert but not the both-earbuds alert
+        - I could not find the alert
+        - I could not load or use the demo
+        - I tried something else
+    validations:
+      required: true
+  - type: textarea
+    id: feedback
+    attributes:
+      label: What happened?
+      description: Tell us where you looked first, where you got stuck, or what made the task easy. What would you expect to happen if only one earbud reached 80%?
+      placeholder: I first tried... I expected...
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and device type (optional)
+      placeholder: Chrome on a Windows laptop, Safari on an iPhone, etc.

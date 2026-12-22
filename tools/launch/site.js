@@ -1,12 +1,39 @@
 'use strict';
 const $ = s=>document.querySelector(s);
 const payload = $('#payload');
-const {art,page,sheet} = JSON.parse(payload.textContent);
+const {art,page} = JSON.parse(payload.textContent);
 payload.remove();
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const frameTemplate=$('#demo-frame').content.firstElementChild, stage=$('#stage'), shell=$('#screen');
 let frame=frameTemplate.cloneNode(false);
-let mode='home', trayHeight=530, demoReady=false, popupTimer, readyTimer, feedbackTimer;
+let mode='home', trayHeight=530, demoReady=false, popupTimer, readyTimer;
+const sections = new Set(['home','tray','audioMotion','micSetup','pulse','controls','windows']);
+const share=$('#share'),manual=$('#manual-share');
+// A shared tour opens the section only. Never include local state, adapter text,
+// the current page's host, tracking parameters or a visitor's file path.
+function shareURL(){
+  const destination = sections.has(mode) ? mode : 'home';
+  return 'https://owenawsong.github.io/parity/?demo='+destination+'#experience';
+}
+function closeShare(focus=false){
+  manual.hidden=true;$('#demo-url').value='';
+  if(focus) share.focus({preventScroll:true});
+}
+share.hidden=location.protocol==='file:';
+share.addEventListener('click',async()=>{
+  const url=shareURL();
+  closeShare();
+  try{
+    await navigator.clipboard.writeText(url);
+    notice('Link copied. It opens this section with fresh sample data.');
+  }catch{
+    if(url!==shareURL())return;
+    manual.hidden=false;
+    const input=$('#demo-url');input.value=url;input.focus();input.select();
+  }
+});
+$('#share-close').addEventListener('click',()=>closeShare(true));
+manual.addEventListener('keydown',e=>{if(e.key==='Escape')closeShare(true);});
 // Browsers pause drawing an off-screen, sandboxed iframe. A direct link to setup
 // or a trip back from a document must not use up the demo's load timeout.
 let visibleStage=false,visiting=false;
@@ -33,6 +60,7 @@ function size() {
 }
 new ResizeObserver(size).observe(stage);
 function markTab(){
+  if(!manual.hidden && $('#demo-url').value!==shareURL())closeShare();
   for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(mode===b.dataset.tab));
 }
 const post = msg=>frame.contentWindow.postMessage(msg,'*');
@@ -60,7 +88,7 @@ window.addEventListener('message',event=>{
       else {markTab();size();}
       $('#loading').hidden=true;shell.classList.add('ready');shell.inert=false;
     }
-    if(d.active && mode!=='tray'){mode=d.active;markTab();}
+    if(sections.has(d.active) && mode!=='tray'){mode=d.active;markTab();}
   }
   if(!d.pairsidePreview)return;
   if(d.hint==='pose')notice('Move your pointer inside the preview to simulate turning your head. Audio stays off.');
@@ -88,7 +116,7 @@ function launch(){
   frame=frameTemplate.cloneNode(false);
   frame.srcdoc=srcdoc;
   shell.replaceChildren(frame);size();
-  if(firstLaunch && ['home','tray','audioMotion','micSetup','pulse','controls'].includes(initial)){
+  if(firstLaunch && sections.has(initial)){
     mode=initial;markTab();size();
     if(location.hash==='#experience') $('#experience').scrollIntoView({behavior:'instant',block:'center'});
   }
@@ -97,19 +125,29 @@ function launch(){
 }
 $('#reset').addEventListener('click',()=>{
   if(!srcdoc)return;
-  clearTimeout(popupTimer);clearTimeout(feedbackTimer);$('#toast').classList.remove('visible');
+  clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
   launch();
-  $('.sample').textContent='Demo reset';
-  feedbackTimer=setTimeout(()=>$('.sample').textContent='Sample data · No audio',1800);
+  notice('Demo reset.');
 });
-async function boot(){
-  // Use the existing public screenshot as a sprite, rendering the 58px album tile only.
-  let tile=null;
-  try{
-    const sprite = new Image(); sprite.src=sheet; await sprite.decode();
-    const c=document.createElement('canvas');c.width=c.height=58;
-    c.getContext('2d').drawImage(sprite,85,464,58,58,0,0,58,58);tile=c.toDataURL();
-  }catch{}
+function recordSleeve(){
+  // An original printed sleeve for the simulated player. No music service,
+  // visitor media, third-party cover image or full desktop capture is needed.
+  const c=document.createElement('canvas'); c.width=c.height=144;
+  const g=c.getContext('2d'); if(!g)return null;
+  g.fillStyle='#a9cffe'; g.fillRect(0,0,144,144);
+  g.translate(90,81); g.rotate(-.29);
+  const disk=g.createConicGradient(.15,0,0);
+  for(const [offset,color] of [[0,'#101838'],[.16,'#314585'],[.26,'#121932'],[.42,'#050812'],[.65,'#29396c'],[.76,'#161e40'],[.9,'#050812'],[1,'#101838']])disk.addColorStop(offset,color);
+  function circle(r,color){g.fillStyle=color;g.beginPath();g.arc(0,0,r,0,2*Math.PI);g.fill();}
+  circle(73,disk);
+  g.strokeStyle='#b5d7ff55';g.lineWidth=.6;
+  for(let i=29;i<73;i+=2.6){g.beginPath();g.arc(0,0,i,0,2*Math.PI);g.stroke();}
+  circle(25,'#3959ff');circle(5,'#d5eaff');
+  g.setTransform(1,0,0,1,0,0);g.fillStyle='#21367a';g.fillRect(9,9,27,4);g.fillRect(9,16,15,2);
+  return c.toDataURL();
+}
+function boot(){
+  let tile=null;try {tile=recordSleeve();}catch{}
   // Blob URLs are created in the sandbox, never in the visitor's origin.
   const preload = 'window.__cover='+JSON.stringify(tile)+';window.__art='+JSON.stringify(art)+';'+
     'for(const key in __art) if(key.endsWith(".webm")&&__art[key].startsWith("data:")) {const s=atob(__art[key].split(",")[1]);'+
