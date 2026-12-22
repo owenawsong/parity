@@ -94,6 +94,14 @@ function markTab(){
   for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(mode===b.dataset.tab));
 }
 const post = msg=>frame.contentWindow.postMessage(msg,'*');
+function revealDemo(direct=false){
+  const demo=$('#experience');
+  if(!direct)demo.focus({preventScroll:true});
+  // Keep the tabs in view on a short or landscape screen. Center only
+  // when the preview, including the selected pair, fits completely.
+  demo.scrollIntoView({behavior:direct||reduced.matches?'instant':'smooth',
+    block:demo.offsetHeight<=innerHeight-16?'center':'start'});
+}
 function view(name,scroll=false,battery=false) {
   pendingBattery=battery;
   if(name==='pulse'&&trial.model!=='pro3')name='home';
@@ -104,10 +112,7 @@ function view(name,scroll=false,battery=false) {
     if(mode!=='tray')post({parityTour:true,go:name,battery});
     pendingBattery=false;
   }
-  if(scroll){
-    $('#experience').focus({preventScroll:true});
-    $('#experience').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'center'});
-  }
+  if(scroll)revealDemo();
 }
 window.addEventListener('message',event=>{
   if(!frame.isConnected || event.source!==frame.contentWindow || !event.data) return;
@@ -171,7 +176,9 @@ async function launch(requested,battery=false){
   deferredDemo?.disconnect();deferredDemo=null;
   markPair();
   pendingBattery=battery;
-  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');mode=innerWidth<=480?'tray':'home';trayHeight=traySize();markTab();size();
+  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');
+  // Reserve the requested layout before any offline clip load can yield.
+  mode=requested||(innerWidth<=480?'tray':'home');trayHeight=traySize();markTab();size();
   shell.inert=true;
   $('#loading').hidden=false;$('#loading').textContent='Opening the demo…';
   // A parser-created blank frame can restore its old history entry when
@@ -197,10 +204,9 @@ async function launch(requested,battery=false){
     frame.srcdoc=page.replace('<script>',()=>'<script>'+preload);
   }
   shell.replaceChildren(frame);size();
-  if(requested){mode=requested;markTab();size();}
-  else if(firstLaunch && sections.has(initial)){
+  if(!requested && firstLaunch && sections.has(initial)){
     mode=initial==='pulse'&&trial.model!=='pro3'?'home':initial;markTab();size();
-    if(location.hash==='#experience') $('#experience').scrollIntoView({behavior:'instant',block:'center'});
+    if(location.hash==='#experience')revealDemo(true);
   }
   firstLaunch=false;
   visiting=true;watchFirstPaint();
@@ -209,8 +215,7 @@ function startPair(pair,section='home',battery=false){
   if(!pair.fromPicker && trial.model===pair.model&&trial.finish===pair.finish){view(section,true,battery);return;}
   trial=pair;
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
-  launch(section,battery);$('#experience').focus({preventScroll:true});
-  $('#experience').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'center'});
+  launch(section,battery);revealDemo();
 }
 $('#reset').addEventListener('click',()=>{
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');

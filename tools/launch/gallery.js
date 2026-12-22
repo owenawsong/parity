@@ -195,22 +195,41 @@ function mountFinder(media,initialPair,onTry,poseSeconds,grids) {
   find('#next').addEventListener('click',()=>step(1));
   let listening,destination='home';
   const preferences={
-    home:['Batteries','Check both earbuds and the case at a glance.'],
-    tray:['Quick controls','Pause or skip a song from the Windows tray.'],
-    micSetup:['Microphone','Choose which earbud to use for calls.'],
-    transparency:['Transparency','Hear what’s around you while your music plays.'],
-    adaptive:['Adaptive','Let AirPods adjust how much outside sound you hear.'],
-    noiseCancellation:['Noise Cancellation','Reduce background noise to focus on what’s playing.'],
-    off:['Off','Use the natural seal with noise control turned off.']
+    home:['Batteries','Check each earbud and the case.'],
+    tray:['Quick controls','Control music from the Windows tray.'],
+    micSetup:['Microphone','Pick which earbud handles calls.'],
+    transparency:['Transparency','Hear your surroundings as you listen.'],
+    adaptive:['Adaptive','Let AirPods filter noise as it changes.'],
+    noiseCancellation:['Noise Cancellation','Block out more background noise.'],
+    off:['Off','Listen without active noise control.']
   };
   const modeList=find('#modes'),info=find('#mode-info');
+  const plate=document.createElement('i');
+  plate.className='mode-plate';plate.setAttribute('aria-hidden','true');
+  let slide,caption;
   function setMode(key,plain){
+    const buttons=Array.from(modeList.querySelectorAll('button'));
+    const index=buttons.findIndex(b=>(b.dataset.choice||b.dataset.panel)===key);
+    if(index<0||buttons[index].getAttribute('aria-pressed')==='true')return;
+    const previous=plate.isConnected&&!reducedMotion.matches?plate.getBoundingClientRect():null;
+    slide?.cancel();caption?.cancel();
     destination=plain?key:'home';
     listening=plain?undefined:key;
-    for (const button of modeList.children){
-      button.setAttribute('aria-pressed',String((button.dataset.choice||button.dataset.panel)===key));
-    }
+    buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+    // Use the actual grid cell, including the narrow Off slot. Only the
+    // transition needs measuring. After a resize CSS still owns the fit.
+    plate.style.gridColumn=(index+1)+' / span 1';
+    if(!plate.isConnected)modeList.append(plate);
     info.textContent=preferences[key][1];
+    if(!previous?.width)return;
+    const next=plate.getBoundingClientRect();
+    if(!next.width)return;
+    const dx=previous.x+previous.width/2-next.x-next.width/2;
+    slide=plate.animate([
+      {transform:'translateX('+dx+'px) scaleX('+previous.width/next.width+')'},
+      {transform:'none'}
+    ],{duration:235,easing:'cubic-bezier(.21,.72,.2,1)'});
+    caption=info.animate([{opacity:.55},{opacity:1}],{duration:155,easing:'ease-out'});
   }
   function renderModes(id){
     const plain=/^airpods[1-4]$/.test(id);

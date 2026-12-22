@@ -281,6 +281,40 @@ def animate_on_link(page,url,engine,out,force_frames=False):
     expect(page.locator('[data-color=blue]')).to_have_attribute('aria-pressed','true')
     print(engine,'mobile',formats,'rotating, lazy desktop, pause, keys, tap, Max 2 Blue, Off and back',flush=True)
 
+    # Interrupt a transition, including the narrower Off cell, and check
+    # the settled highlight against the *rendered* button on every engine.
+    page.locator('#modes').evaluate("""el=>{
+      for(const name of ['adaptive','transparency','off','noiseCancellation','off'])
+        el.querySelector('[data-choice='+name+']').click();
+    }""")
+    def aligned():
+        page.wait_for_function("""()=>{
+          const rect=s=>document.querySelector('#modes '+s).getBoundingClientRect();
+          const a=rect('.mode-plate'), b=rect('button[aria-pressed=true]');
+          return a.width>0&&['x','y','width','height'].every(k=>Math.abs(a[k]-b[k])<1)
+        }""",timeout=4000)
+    aligned()
+    page.emulate_media(reduced_motion='reduce')
+    for w,h in [(320,568),(578,724),(915,412)]:
+        page.set_viewport_size({'width':w,'height':h})
+        page.locator('#modes').evaluate("""el=>{
+          const top=()=>document.querySelector('#try-pair').getBoundingClientRect().top;
+          const first=top();
+          for(const b of el.querySelectorAll('button')){
+            b.click();
+            if(Math.abs(top()-first)>1)throw new Error('Mode description moved the button');
+            if(el.querySelector('.mode-plate').getAnimations().length)throw new Error('Reduced motion ignored');
+          }
+        }""")
+        aligned()
+        page.locator('#try-pair').tap()
+        expect(page.locator('#screen.ready')).to_have_css('opacity','1',timeout=12000)
+        expect(page.locator('.demo-footer')).to_be_in_viewport(ratio=.99)
+        if h>=568:expect(page.locator('#demo-pair')).to_be_in_viewport(ratio=.99)
+        page.locator('#demo-pair a').tap()
+        expect(page.locator('#pair')).to_be_in_viewport(ratio=.95)
+    print(engine,'short-window toolbar, return link and mode alignment passed',flush=True)
+
 
 def frame_catalog(page,url):
     """Decode and draw every fallback sheet. No video decoder or metadata is available."""
