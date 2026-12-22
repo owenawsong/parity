@@ -27,7 +27,81 @@ function selectedPair(id,finish){
   const swatch=colors.find(color=>color.id===finish)||colors[0];
   return {model:item.id,finish:swatch?.id??'',name:item.name,shade:swatch?.label,art:swatch?.art||item.id};
 }
-function mountFinder(media,initialPair,onTry) {
+// A few embedded browsers advertise VP9 and H.264 yet reject both video
+// decoders. Use the same capture, packed at 30 fps, only on that path.
+// One surface and one clock handle the intro, loop, scrubbing and pause.
+function framePlayer(art,media,grid,angle,onFrame,onError){
+  const canvas=document.createElement('canvas');
+  canvas.className='turn-frames';
+  const {width,height}=grid;
+  canvas.width=width;canvas.height=height;
+  const ctx=canvas.getContext('2d');
+  let phase=angle==null?'intro':'loop', cursor=(angle??0)*grid.loop;
+  let current=-1,playing=false,request=0,previous=null,disposed=false;
+  const sheets={};
+  function draw(){
+    if(disposed||!sheets[phase]?.ready)return;
+    const i=Math.min(grid[phase]-1,Math.floor(cursor));
+    if(i===current)return;
+    ctx.clearRect(0,0,width,height);
+    ctx.drawImage(sheets[phase],(i%12)*width,Math.floor(i/12)*height,width,height,0,0,width,height);
+    current=i;onFrame(phase,i);
+  }
+  function queue(){
+    if(!request&&playing&&!disposed&&sheets[phase]?.ready)request=requestAnimationFrame(tick);
+  }
+  function tick(now){
+    request=0;
+    // Never jump through an entire opening after a suspended tab resumes.
+    const step=previous==null?0:Math.min(100,now-previous)*.03;
+    previous=now;cursor+=step;
+    if(cursor>=grid[phase]){
+      if(phase==='intro'){
+        if(!sheets.loop?.ready){cursor=grid.intro-1;previous=null;draw();return;}
+        cursor-=grid.intro;phase='loop';current=-1;release('intro');
+      }else cursor%=grid.loop;
+    }
+    draw();queue();
+  }
+  function load(key){
+    const img=sheets[key]=new Image();
+    img.fetchPriority=key===phase?'high':'low';
+    img.onload=()=>{
+      if(disposed||img!==sheets[key])return;
+      if(!ctx||img.naturalWidth!==12*width||img.naturalHeight!==Math.ceil(grid[key]/12)*height){
+        onError();return;
+      }
+      img.ready=true;
+      draw();queue();
+    };
+    img.onerror=()=>{if(!disposed&&img===sheets[key])onError();};
+    img.src=media['local-'+art+'-'+key+'-grid.webp'];
+  }
+  function release(key){
+    const img=sheets[key];if(!img)return;
+    img.onload=img.onerror=null;img.removeAttribute('src');delete sheets[key];
+  }
+  if(phase==='intro')load('intro');
+  load('loop');
+  return {
+    canvas,
+    position:()=>phase==='loop'?cursor/grid.loop:0,
+    run(value){
+      if(value===playing)return;
+      playing=value;previous=null;
+      if(playing)queue();
+      else{cancelAnimationFrame(request);request=0;}
+    },
+    seek(fraction){
+      phase='loop';release('intro');cursor=fraction*grid.loop;current=-1;previous=null;
+      draw();queue();
+    },
+    dispose(){
+      disposed=true;cancelAnimationFrame(request);release('intro');release('loop');canvas.remove();
+    }
+  };
+}
+function mountFinder(media,initialPair,onTry,poseSeconds,grids) {
   const root=document.querySelector('#models');
   const find=s=>root.querySelector(s);
   const picker=find('#picker'),trigger=find('#pair'),popup=find('#model-menu'),list=find('#model-list');
@@ -37,6 +111,7 @@ function mountFinder(media,initialPair,onTry) {
   let pair=initialPair,highlighted,visible=false,paused=reducedMotion.matches;
   let active,drag=null;
   const knownFinishes=new Map();
+  const openStill=art=>media['local-'+art+'-open.webp']||media['local-'+art+'-poster.webp'];
   function highlight(row,scroll=true){
     highlighted?.classList.remove('highlight');
     highlighted=row;
@@ -77,7 +152,7 @@ function mountFinder(media,initialPair,onTry) {
     row.id='option-'+item.id;row.setAttribute('role','option');row.dataset.model=item.id;
     row.dataset.terms=[item.name,item.id,item.name.replace(' with ',''),...item.numbers].map(normalize).join(' ');
     const icon=document.createElement('img');icon.alt='';icon.loading='lazy';
-    icon.src=media['local-'+item.id+'-poster.webp'];
+    icon.src=openStill(item.id);
     const name=document.createElement('span');name.textContent=item.name;
     row.append(icon,name);
     row.addEventListener('pointermove',e=>{if(e.pointerType==='mouse')highlight(row,false);});
@@ -85,7 +160,15 @@ function mountFinder(media,initialPair,onTry) {
     row.addEventListener('click',()=>{menu(false);pick(selectedPair(item.id,knownFinishes.get(item.id)));});
     list.append(row);
   }
-  trigger.addEventListener('click',event=>menu(popup.hidden,true,event.pointerType==='touch'));
+  // Some touch browsers report an ordinary MouseEvent for click. Remember the
+  // initiating pointer so opening the list doesn't also open a phone keyboard.
+  let touchTrigger=false;
+  trigger.addEventListener('pointerdown',e=>{touchTrigger=e.pointerType==='touch';});
+  trigger.addEventListener('pointercancel',()=>{touchTrigger=false;});
+  trigger.addEventListener('click',e=>{
+    menu(popup.hidden,true,e.pointerType==='touch'||(touchTrigger&&e.detail!==0));
+    touchTrigger=false;
+  });
   trigger.addEventListener('keydown',e=>{
     if(['ArrowDown','ArrowUp'].includes(e.key)){e.preventDefault();menu(true);}
     if(e.key==='Escape'&&!popup.hidden){e.preventDefault();menu(false);}
@@ -94,7 +177,7 @@ function mountFinder(media,initialPair,onTry) {
   search.addEventListener('keydown',e=>{
     if (e.key==='Escape'){e.preventDefault();menu(false);}
     else if (e.key==='Enter'){e.preventDefault();highlighted?.click();}
-    else if (e.key==='Tab')menu(false);
+    else if (e.key==='Tab'&&e.shiftKey){e.preventDefault();menu(false);}
     else if(['ArrowDown','ArrowUp'].includes(e.key)){
       e.preventDefault();
       const rows=[...list.children].filter(r=>!r.hidden);
@@ -110,18 +193,22 @@ function mountFinder(media,initialPair,onTry) {
   }
   find('#previous').addEventListener('click',()=>step(-1));
   find('#next').addEventListener('click',()=>step(1));
-  let listening;
+  let listening,destination='home';
   const preferences={
+    home:['Batteries','Check both earbuds and the case at a glance.'],
+    tray:['Quick controls','Pause or skip a song from the Windows tray.'],
+    micSetup:['Microphone','Choose which earbud to use for calls.'],
     transparency:['Transparency','Hear what’s around you while your music plays.'],
     adaptive:['Adaptive','Let AirPods adjust how much outside sound you hear.'],
     noiseCancellation:['Noise Cancellation','Reduce background noise to focus on what’s playing.'],
     off:['Off','Use the natural seal with noise control turned off.']
   };
   const modeList=find('#modes'),info=find('#mode-info');
-  function setMode(key){
-    listening=key;
+  function setMode(key,plain){
+    destination=plain?key:'home';
+    listening=plain?undefined:key;
     for (const button of modeList.children){
-      button.setAttribute('aria-pressed',String(button.dataset.choice===key));
+      button.setAttribute('aria-pressed',String((button.dataset.choice||button.dataset.panel)===key));
     }
     info.textContent=preferences[key][1];
   }
@@ -130,34 +217,29 @@ function mountFinder(media,initialPair,onTry) {
     const basic=['pro1','max1'].includes(id);
     const optional=['pro2','pro3'].includes(id);
     modeList.replaceChildren();
-    modeList.hidden=plain;
-    find('#mode-title').textContent=plain?'Playback controls':'Listening modes';
-    if(plain){
-      listening=undefined;
-      info.textContent='Pause music when you remove an earbud. This model has no active noise control.';
-    }else{
-      // Same glyphs and capability order as the desktop controls in ui/src/icons.tsx.
-      const icons=find('#listening-controls').content;
-      const modes=['transparency',...basic?[]:['adaptive'],'noiseCancellation',...optional?[]:['off']];
-      for(const key of modes){
-        const button=document.createElement('button');
-        button.type='button';button.dataset.choice=key;
-        const glyph=icons.querySelector('[data-mode-icon="'+key+'"]').cloneNode(true);
-        if(key!=='off'){
-          const head=icons.querySelector('#ear-listener').cloneNode(true);head.removeAttribute('id');
-          if(key==='adaptive')head.setAttribute('transform','translate(-1.1 0)');
-          glyph.append(head);
-        }
-        const label=document.createElement('span');label.textContent=preferences[key][0];
-        button.append(glyph,label);button.addEventListener('click',()=>setMode(key));
-        modeList.append(button);
+    find('#mode-title').textContent=plain?'Explore in Parity':'Listening modes';
+    // Give standard models useful destinations without inventing noise control.
+    const icons=find('#listening-controls').content;
+    const modes=plain?['home','tray','micSetup']:
+      ['transparency',...basic?[]:['adaptive'],'noiseCancellation',...optional?[]:['off']];
+    for(const key of modes){
+      const button=document.createElement('button');
+      button.type='button';button.dataset[plain?'panel':'choice']=key;
+      const glyph=icons.querySelector('[data-mode-icon="'+key+'"]').cloneNode(true);
+      if(!plain&&key!=='off'){
+        const head=icons.querySelector('#ear-listener').cloneNode(true);head.removeAttribute('id');
+        if(key==='adaptive')head.setAttribute('transform','translate(-1.1 0)');
+        glyph.append(head);
       }
-      setMode(basic?'transparency':'adaptive');
+      const label=document.createElement('span');label.textContent=preferences[key][0];
+      button.append(glyph,label);button.addEventListener('click',()=>setMode(key,plain));
+      modeList.append(button);
     }
-    find('#proof').textContent=(optional?'Off is available in Advanced settings. ':'')+
-      (id==='pro3'?'Tested on AirPods Pro 3.':'This preview is simulated. Hardware tests are pending.');
+    setMode(plain?'home':basic?'transparency':'adaptive',plain);
+    find('#proof').textContent=(optional?'Off is in Advanced settings. ':'')+
+      (id==='pro3'?'Tested on Pro 3.':'Controls are simulated. Device tests pending.');
   }
-  find('#try-pair').addEventListener('click',()=>onTry({...pair,fromPicker:true,listening}));
+  find('#try-pair').addEventListener('click',()=>onTry({...pair,fromPicker:true,listening},destination));
   function updateSelection(changed) {
     const id=pair.model, colors=colorsFor(id);
     const fullName=pair.name+(pair.shade?' · '+pair.shade:'');
@@ -188,19 +270,19 @@ function mountFinder(media,initialPair,onTry) {
   const probe=document.createElement('video');
   const canWebM=!!probe.canPlayType('video/webm; codecs="vp9"');
   const canMP4=!!probe.canPlayType('video/mp4; codecs="avc1.640029"');
-  let useMP4=!canWebM&&canMP4;
-  let alphaChecked=false;
-  function hasAlpha(frame){
-    if(useMP4||alphaChecked||!canMP4)return true;
+  let preferMP4=!canWebM&&canMP4;
+  let preferFrames=!canWebM&&!canMP4;
+  function hasAlpha(group,frame){
+    if(group.mp4||group.alphaChecked||!canMP4)return true;
     // Some WebKit builds decode VP9 but paint an opaque black rectangle.
     // A transparent source corner decides this, with no browser sniffing.
     try{
       const test=document.createElement('canvas');test.width=test.height=1;
       const c=test.getContext('2d');
       c.drawImage(frame,0,0,1,1,0,0,1,1);
-      const alpha=c.getImageData(0,0,1,1).data[3];alphaChecked=true;
+      const alpha=c.getImageData(0,0,1,1).data[3];group.alphaChecked=true;
       return alpha<240;
-    }catch{return true;} // local files can disallow pixel reads
+    }catch{return location.protocol!=='file:';} // an opaque local origin can block canvas reads
   }
   const canRun=()=>visible&&!document.hidden&&!paused&&!drag;
   function reflect(){
@@ -213,29 +295,61 @@ function mountFinder(media,initialPair,onTry) {
   }
   function dispose(bundle){
     if(!bundle)return;
+    bundle.frames?.dispose();
+    clearTimeout(bundle.deadline);
     bundle.abort?.abort();
     for(const clip of [bundle.intro,bundle.loop]){
       clip.pause();clip.removeAttribute('src');clip.load();
     }
     if(bundle.objectURL)URL.revokeObjectURL(bundle.objectURL);
   }
-  function fallback(bundle){
+  function finishCover(bundle){
+    const cover=bundle.cover;
+    if(!cover)return;
+    bundle.cover=null;cover.classList.add('leaving');
+    setTimeout(()=>cover.remove(),220);
+  }
+  function useFrames(bundle){
+    const angle=bundle.current===bundle.loop?position():null;
+    // Stop all network and decoder work for this selection before starting
+    // the image path. Late abort/error callbacks must not trigger it twice.
+    dispose(bundle);
+    viewer.dataset.format='frames';
+    bundle.frames=framePlayer(pair.art,media,grids[pair.art],angle,(phase,i)=>{
+      if(bundle!==active||bundle.broken)return;
+      bundle.el.dataset.view='frames';
+      bundle.current=phase==='loop'?bundle.loop:bundle.intro;
+      finishCover(bundle);
+      if(phase==='loop'&&(paused||drag||i%10===0))turn.setAttribute('aria-valuenow',String(i*2));
+    },()=>fallback(bundle));
+    bundle.el.append(bundle.frames.canvas);
+    bundle.frames.run(canRun());
+  }
+  function fallback(bundle,unsupported=false){
     if(bundle!==active||bundle.broken)return;
-    if(!useMP4&&canMP4){useMP4=true;replaceMedia();return;}
+    // A missing or corrupt clip affects this pair only. Actual missing
+    // transparency is a decoder limitation, so that choice can be reused.
+    if(!bundle.frames&&!bundle.mp4&&canMP4){
+      replaceMedia(bundle.current===bundle.loop?position():null,true,unsupported);
+      return;
+    }
+    if(!bundle.frames){
+      if(unsupported&&(bundle.unsupportedVP9||!canWebM))preferFrames=true;
+      useFrames(bundle);
+      return;
+    }
     bundle.broken=true;
     bundle.cover?.remove();
+    bundle.still.src=openStill(pair.art);
     bundle.el.dataset.view='still';dispose(bundle);reflect();
   }
   function reveal(bundle,clip){
-    if(bundle!==active||bundle.broken||bundle.current!==clip||clip.readyState<2)return;
-    if(!hasAlpha(clip)){fallback(bundle);return;}
-    if(bundle.cover && clip.seeking)return;
+    if(bundle!==active||bundle.broken||bundle.frames||bundle.current!==clip||clip.readyState<2)return;
+    if(clip.seeking)return;
+    if(!hasAlpha(bundle,clip)){preferMP4=true;fallback(bundle);return;}
     bundle.el.dataset.view=clip===bundle.loop?'loop':'intro';
-    if(bundle.cover){
-      const cover=bundle.cover;bundle.cover=null;
-      cover.classList.add('leaving');
-      setTimeout(()=>cover.remove(),220);
-    }
+    if(clip===bundle.loop)bundle.requested=null;
+    finishCover(bundle);
     if(clip===bundle.loop){
       bundle.intro.pause();
       if(bundle.intro.hasAttribute('src')){
@@ -247,21 +361,32 @@ function mountFinder(media,initialPair,onTry) {
     const group=active;if(!group)return;
     reflect();
     if(group.broken)return;
+    if(group.frames){group.frames.run(canRun());return;}
     if(!canRun()){group.current.pause();return;}
+    if(group.parked)rotate(group.start);
     if(!group.loaded)loadClips(group);
+    if(group.frames)return;
     const clip=group.current;
     if(!clip.hasAttribute('src')||!clip.paused)return;
     const attempt=clip.play();
     attempt?.catch(err=>{
-      if(group!==active||clip!==group.current||err.name==='AbortError')return;
-      if(err.name==='NotAllowedError'){paused=true;reflect();}
-      else fallback(group);
+      if(group!==active||group.frames||clip!==group.current||err.name==='AbortError')return;
+      if(err.name==='NotAllowedError'){
+        paused=true;
+        if(group.el.dataset.view==='still'){
+          group.still.src=openStill(pair.art);
+          group.parked=group.start!=null;
+        }
+        reflect();
+      }
+      else fallback(group,err.name==='NotSupportedError');
     });
   }
   function loadClips(group){
     if(group.loaded)return;
     group.loaded=true;
-    const ext=useMP4?'.mp4':'.webm',base='local-'+pair.art+'-';
+    if(preferFrames){useFrames(group);return;}
+    const ext=group.mp4?'.mp4':'.webm',base='local-'+pair.art+'-';
     if(group.current===group.intro)group.intro.src=media[base+'intro'+ext];
     group.loop.preload='auto';
     const url=media[base+'loop'+ext];
@@ -271,23 +396,26 @@ function mountFinder(media,initialPair,onTry) {
     // Keep this small turn in a per-selection Blob so dragging always works.
     // The matching intro starts immediately while those bytes arrive.
     group.abort=new AbortController();
+    group.deadline=setTimeout(()=>group.abort.abort(),15000);
     fetch(url,{signal:group.abort.signal,credentials:'omit',mode:'same-origin',redirect:'error'})
       .then(response=>{
         if(!response.ok)throw Error('Turn unavailable');
         return response.blob();
       }).then(data=>{
-        if(group!==active||group.broken)return;
+        if(group!==active||group.broken||group.frames)return;
         group.objectURL=URL.createObjectURL(data);
         group.loop.src=group.objectURL;
         if(group.current===group.loop)sync();
-      }).catch(err=>{if(err.name!=='AbortError')fallback(group);});
+      }).catch(()=>{if(!group.frames)fallback(group);}).finally(()=>clearTimeout(group.deadline));
   }
-  function replaceMedia(keepAngle=null){
+  function replaceMedia(keepAngle=null,mp4=preferMP4,unsupportedVP9=false){
     const old=active;
     const el=document.createElement('div');el.className='product';
     el.dataset.view='still';el.dataset.art=pair.art;
     const still=document.createElement('img');still.alt='';still.id='still';still.draggable=false;
-    still.src=media['local-'+pair.art+'-poster.webp'];
+    const start=poseSeconds[pair.art]/6;
+    const parked=paused && Number.isFinite(start) && keepAngle===null;
+    still.src=parked?openStill(pair.art):media['local-'+pair.art+'-poster.webp'];
     const video=(id,loop)=>{
       const clip=document.createElement('video');
       clip.preload='none';clip.muted=true;clip.defaultMuted=true;clip.loop=loop;clip.playsInline=true;
@@ -295,12 +423,12 @@ function mountFinder(media,initialPair,onTry) {
       clip.id=id;return clip;
     };
     const intro=video('opening',false),loop=video('spin',true);
-    const group=active={el,still,intro,loop,current:intro,loaded:false,broken:false};
-    viewer.dataset.format=useMP4?'mp4':'webm';
+    const group=active={el,still,intro,loop,current:intro,loaded:false,broken:false,mp4,parked,unsupportedVP9,start:Number.isFinite(start)?start:null};
+    viewer.dataset.format=mp4?'mp4':'webm';
     viewer.dataset.dark=String(['space-gray','midnight'].includes(pair.finish));
     // A detached clip may still receive queued events after fast model changes.
     for(const clip of [intro,loop]){
-      clip.addEventListener('error',()=>{if(clip.hasAttribute('src'))fallback(group);});
+      clip.addEventListener('error',()=>{if(!group.frames&&clip.hasAttribute('src'))fallback(group,clip.error?.code===4);});
       clip.addEventListener('playing',()=>reveal(group,clip));
     }
     intro.addEventListener('ended',()=>{
@@ -308,26 +436,28 @@ function mountFinder(media,initialPair,onTry) {
       group.current=loop;sync();
     });
     loop.addEventListener('seeked',()=>reveal(group,loop));
+    loop.addEventListener('loadeddata',()=>reveal(group,loop));
     loop.addEventListener('timeupdate',()=>{
-      if(group!==active||group.current!==loop||!loop.duration)return;
+      if(group!==active||group.frames||group.current!==loop||!loop.duration)return;
       turn.setAttribute('aria-valuenow',String(Math.min(359,Math.round(loop.currentTime/loop.duration*360))));
     });
     drag=null;turn.classList.remove('dragging');
     el.append(still,intro,loop);
-    if(keepAngle!==null && old.loop.videoWidth){
+    if(keepAngle!==null && (old.loop.videoWidth||old.el.dataset.view==='frames')){
       // Do not flash the front-facing poster during an in-place recolor.
       const cover=document.createElement('canvas');
-      cover.className='finish-cover';cover.width=old.loop.videoWidth;cover.height=old.loop.videoHeight;
+      const previous=old.frames?.canvas||old.loop;
+      cover.className='finish-cover';cover.width=previous.videoWidth||previous.width;cover.height=previous.videoHeight||previous.height;
       const ctx=cover.getContext('2d');
-      if(ctx){ctx.drawImage(old.loop,0,0);group.cover=cover;el.append(cover);}
+      if(ctx){ctx.drawImage(previous,0,0);group.cover=cover;el.append(cover);}
     }
     turn.replaceChildren(el);
     dispose(old);
-    turn.setAttribute('aria-valuenow','0');
+    turn.setAttribute('aria-valuenow',parked?String(Math.round(start*360)):'0');
     turn.setAttribute('aria-label','Rotate '+pair.name);
     if(keepAngle!==null)rotate(keepAngle);
     if(!reducedMotion.matches&&old&&keepAngle===null){
-      el.animate([{opacity:.25,transform:'translateY(4px)'},{opacity:1,transform:'none'}],
+      el.animate([{opacity:.25,translate:'0 4px'},{opacity:1,translate:'none'}],
         {duration:230,easing:'cubic-bezier(.2,.65,.2,1)'});
     }
     sync();
@@ -336,23 +466,33 @@ function mountFinder(media,initialPair,onTry) {
     if(next.art===pair.art&&next.model===pair.model)return;
     const changed=pair.model!==next.model;
     // A different finish should show the same side, even after a manual turn.
-    const angle=!changed && active.current===active.loop && active.loop.readyState>=2 ? position() : null;
+    const angle=!changed && active.current===active.loop && (active.frames||active.loop.readyState>=2) ? position() : null;
     pair=next;updateSelection(changed);replaceMedia(angle);
+    if(location.protocol!=='file:'&&location.hash==='#models'){
+      const url=new URL(location.href);
+      url.searchParams.set('model',pair.model);
+      if(pair.finish)url.searchParams.set('finish',pair.finish);
+      else url.searchParams.delete('finish');
+      history.replaceState(history.state,'',url);
+    }
   }
   function rotate(to){
     const group=active;
     if(group.broken)return;
+    group.parked=false;
     group.intro.pause();group.current=group.loop;group.loop.pause();
-    if(!group.loaded)loadClips(group);
     const fraction=((to%1)+1)%1;
     group.requested=fraction;
+    if(!group.loaded)loadClips(group);
+    turn.setAttribute('aria-valuenow',String(Math.round(360*fraction)%360));
+    if(group.frames){group.frames.run(canRun());group.frames.seek(fraction);return;}
     function seek(){
-      if(group!==active||group.broken)return;
+      if(group!==active||group.broken||group.frames)return;
       const v=group.loop;
-      if(!Number.isFinite(v.duration))return;
+      if(!Number.isFinite(v.duration)||group.requested==null)return;
       const time=Math.min(v.duration-1/60,group.requested*v.duration);
       v.currentTime=time;
-      turn.setAttribute('aria-valuenow',String(Math.round(360*group.requested)%360));
+      if(!v.seeking)reveal(group,v);
     }
     if(group.loop.readyState)seek();
     else if(!group.waiting){
@@ -361,6 +501,9 @@ function mountFinder(media,initialPair,onTry) {
     }
   }
   function position(){
+    if(active.frames)return active.frames.position();
+    if(active.parked)return active.start;
+    if(active.requested!=null)return active.requested;
     const v=active.loop;
     return v.duration&&active.current===v ? v.currentTime/v.duration : 0;
   }
@@ -396,7 +539,9 @@ function mountFinder(media,initialPair,onTry) {
   control.addEventListener('click',()=>{paused=!paused;sync();});
   document.addEventListener('visibilitychange',sync);
   reducedMotion.addEventListener('change',()=>{paused=reducedMotion.matches;sync();});
-  new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;sync();},{threshold:0}).observe(turn);
+  // Initial fragment navigation can enqueue both the original, offscreen
+  // layout and the final, visible layout in one callback (notably Firefox).
+  new IntersectionObserver(entries=>{visible=entries.at(-1).isIntersecting;sync();}).observe(turn);
   updateSelection(true);replaceMedia();
   return {choose:pick,selection:()=>pair};
 }

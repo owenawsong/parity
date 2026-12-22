@@ -35,9 +35,41 @@ def interaction_checks(page, frame, out, mode):
     section('home')
     expect(body).to_have_css('overscroll-behavior-y', 'auto')
     for link, target in [('.wp-battery:visible', 'battery'), ('.wp-tray-link:visible', 'audioMotion')]:
+        # Wait for the tray's own ResizeObserver to report its content height.
+        # The parent recenters the iframe after receiving that message; the
+        # child's button can already have a stable local rect before then.
+        page.evaluate("""() => {
+            window.verifyTrayHeight = null;
+            const receive = event => {
+                const frame = document.querySelector('#demo');
+                if (event.source !== frame.contentWindow ||
+                    !event.data?.pairsidePreview ||
+                    !Number.isFinite(event.data.trayHeight) || event.data.trayHeight <= 100) return;
+                window.verifyTrayHeight = Math.min(790, Math.ceil(event.data.trayHeight));
+                window.removeEventListener('message', receive);
+            };
+            window.addEventListener('message', receive);
+        }""")
         tray.click()
         expect(frame.locator('html')).to_have_attribute('data-presentation', 'tray')
         expect(tray).to_have_attribute('aria-pressed', 'true')
+        fitted_height = page.locator('#screen').evaluate("""async el => {
+            let previous = '', stable = 0;
+            const end = performance.now() + 3000;
+            while (stable < 4 && performance.now() < end) {
+                await new Promise(resolve => requestAnimationFrame(resolve));
+                const rect = el.getBoundingClientRect();
+                const key = [rect.x, rect.y, rect.width, rect.height].join('/');
+                const fitted = window.verifyTrayHeight;
+                const frame = document.querySelector('#demo');
+                const fits = fitted !== null && frame.style.height === fitted + 'px';
+                stable = fits && key === previous ? stable + 1 : 0;
+                previous = key;
+            }
+            if (stable < 4) throw Error('Tray frame did not settle after fitting');
+            return window.verifyTrayHeight;
+        }""")
+        assert frame.evaluate('innerHeight') == fitted_height
         frame.locator(link).first.click()
         expect(frame.locator('html')).to_have_attribute('data-presentation', 'full')
         section(target)

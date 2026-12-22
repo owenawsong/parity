@@ -50,6 +50,10 @@
 </div><span class="demo-tools">
 <button title="Copy link to this view" aria-label="Copy link to this view" id="share" type="button" hidden><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="m9 15 6-6M10 7l2.6-2.6a5 5 0 0 1 7 7L17 14M14 17l-2.6 2.6a5 5 0 0 1-7-7L7 10"/></svg></button>
 <button title="Restart the demo" aria-label="Restart the demo" id="reset" type="button"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10a8 8 0 1 1 1.4 7M4 4v6h6"/></svg></button></span></div>
+<div class="demo-pair" id="demo-pair" hidden>
+  <span id="demo-name" aria-live="polite"></span>
+  <a href="#models">Change pair <span aria-hidden="true">↓</span></a>
+</div>
 <div class="demo-note"><p id="toast" role="status" aria-live="polite"></p></div>
 <div id="manual-share" hidden><label for="demo-url">Link to this view</label><input id="demo-url" readonly><button type="button" id="share-close">Done</button></div>
 </div>
@@ -129,6 +133,16 @@
     <p id="proof"></p>
    </div>
    <template id="listening-controls">
+    <svg viewBox="0 0 24 24" data-mode-icon="home" aria-hidden="true">
+     <rect x="2" y="6" width="18" height="12" rx="3"/><path d="M22.5 10v4" stroke-linecap="round"/>
+     <rect x="4.6" y="8.6" width="8.8" height="6.8" rx="1" fill="currentColor" stroke="none"/>
+    </svg>
+    <svg viewBox="0 0 24 24" data-mode-icon="tray" aria-hidden="true">
+     <rect x="2" y="4" width="20" height="16" rx="3.5"/><rect x="11" y="11" width="8" height="6" rx="1.5" fill="currentColor" stroke="none"/>
+    </svg>
+    <svg viewBox="0 0 24 24" data-mode-icon="micSetup" aria-hidden="true">
+     <rect x="8.5" y="2" width="7" height="13" rx="3.5"/><path d="M5 11a7 7 0 0 0 14 0M12 18v4M8 22h8"/>
+    </svg>
     <svg viewBox="0 0 16 16" data-mode-icon="transparency" aria-hidden="true">
      <g fill="currentColor" stroke="none"><circle cx="2.7" cy="8.3" r=".67"/><circle cx="2.55" cy="5.8" r=".67"/><circle cx="3.65" cy="3.5" r=".67"/><circle cx="5.6" cy="1.95" r=".67"/><circle cx="8" cy="1.45" r=".67"/><circle cx="10.4" cy="1.95" r=".67"/><circle cx="12.35" cy="3.5" r=".67"/><circle cx="13.45" cy="5.8" r=".67"/><circle cx="13.3" cy="8.3" r=".67"/></g>
     </svg>
@@ -139,7 +153,7 @@
     <svg viewBox="0 0 16 16" data-mode-icon="off" aria-hidden="true"><path d="M8 2.15v3.9M4.25 3.85a5.45 5.45 0 1 0 7.5 0"/></svg>
     <svg aria-hidden="true"><g id="ear-listener" stroke="none" fill="currentColor"><circle cx="8" cy="6.45" r="2.25"/><path d="M3.65 13.45a4.35 3.7 0 0 1 8.7 0v.3a.55.55 0 0 1-.55.55H4.2a.55.55 0 0 1-.55-.55z"/></g></svg>
    </template>
-   <button id="try-pair" type="button">Try this pair in the demo <span aria-hidden="true">↑</span></button>
+   <button id="try-pair" class="primary" type="button">Try this pair in the demo <span aria-hidden="true">↑</span></button>
    <details id="adapter" class="radio"><summary>Check my Bluetooth adapter</summary>
     <p>Full controls need a USB Bluetooth radio. Some built-in radios use USB too.</p>
     <p>In <b>Device Manager → Bluetooth</b>, open the radio’s <b>Properties → Details → Hardware Ids</b>. Copy the first USB line without any serial number.</p>

@@ -161,7 +161,7 @@ def verify_pair(page, origin, definition, query=None, finish=None):
     print(f"PASS {model} {finish or ''} | batteries {parts} | listening {sorted(expected_modes)}")
 
 
-def check_reconnect(page, origin, model, finish=None):
+def check_reconnect(page, origin, model, finish=None, *, expect_frames=False):
     """Require decoded frames from the selected pair during a demo reconnect."""
     params = {"model": model, "demo": "home"}
     if finish:
@@ -174,9 +174,9 @@ def check_reconnect(page, origin, model, finish=None):
       window.shownClips = [];
       document.addEventListener('playing', e => {
         const v = e.target;
-        if (!v.matches('.wp-hero__visual video') || !v.videoHeight) return;
+        if (!v.matches('.wp-hero__visual :is(video,canvas[data-phase])') || !v.videoHeight) return;
         const name = Object.keys(window.__art).find(k =>
-          window.__art[k] === v.getAttribute('src') || v.currentSrc.endsWith('/'+k));
+          window.__art[k] === v.getAttribute('src') || v.currentSrc?.endsWith('/'+k));
         if (name) window.shownClips.push(name);
       }, true);
     }""")
@@ -202,6 +202,10 @@ def check_reconnect(page, origin, model, finish=None):
     expect(action).to_have_text("Disconnect", timeout=9_000)
     shown = frame.evaluate("() => window.shownClips")
     assert set(expected).issubset(shown), (model, expected, shown)
+    if expect_frames:
+        assert frame.locator('.wp-hero__visual canvas[data-phase=intro]').count(), model
+        if not model.startswith('max'):
+            assert frame.locator('.wp-hero__visual canvas[data-phase=success]').count(), model
     expect(frame.locator(".wp-battery__art:visible")).to_have_count(1 if model.startswith("max") else 3)
     print("PASS reconnect", model, finish or "", shown, flush=True)
 
@@ -209,6 +213,9 @@ def check_reconnect(page, origin, model, finish=None):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("preview", type=Path, help="built preview directory or its web subdirectory")
+    parser.add_argument("--engine", choices=["edge", "firefox", "webkit"], default="edge")
+    parser.add_argument("--frames", action="store_true", help="Require the image sequence for reconnects")
+    parser.add_argument("--motion-only", action="store_true", help="Only test the model-specific connection transitions")
     args = parser.parse_args()
     root = args.preview.resolve()
     if (root / "web" / "ui.js").is_file():
@@ -218,30 +225,37 @@ def main():
         Thread(target=server.serve_forever, daemon=True).start()
         origin = f"http://127.0.0.1:{server.server_port}/"
         with sync_playwright() as p:
-            browser = p.chromium.launch(channel="msedge", args=["--mute-audio", "--disable-background-networking"])
+            browser = (p.chromium.launch(channel="msedge", args=["--mute-audio", "--disable-background-networking"])
+                       if args.engine == "edge" else getattr(p,args.engine).launch())
             context = browser.new_context(viewport={"width": 1440, "height": 1000})
+            if args.frames:
+                context.add_init_script("HTMLMediaElement.prototype.canPlayType=()=>''")
             context.route("**/*", lambda route: route.continue_() if route.request.url.startswith(origin)
                           else route.abort())
             page = context.new_page()
             errors = []
             page.on("pageerror", lambda error: errors.append(str(error)))
+            if not args.motion_only:
+                for model in MODELS:
+                    finish = {"max1": "green", "max2": "orange"}.get(model[0])
+                    verify_pair(page, origin, model, finish=finish)
+                verify_pair(page, origin, MODELS[-2], query={"model": "max1", "demo": "tray"}, finish="green")
+                # Existing links omit a model. Invalid selection should be harmless.
+                verify_pair(page, origin, MODELS[0], query={"demo": "home"})
+                verify_pair(page, origin, MODELS[0], query={"model": "invalid", "demo": "home"})
             for model in MODELS:
-                finish = {"max1": "green", "max2": "orange"}.get(model[0])
-                verify_pair(page, origin, model, finish=finish)
-            verify_pair(page, origin, MODELS[-2], query={"model": "max1", "demo": "tray"}, finish="green")
-            # Existing links omit a model. Invalid selection should be harmless.
-            verify_pair(page, origin, MODELS[0], query={"demo": "home"})
-            verify_pair(page, origin, MODELS[0], query={"model": "invalid", "demo": "home"})
-            for model in MODELS:
-                check_reconnect(page, origin, model[0], {"max1": "green", "max2": "orange"}.get(model[0]))
+                check_reconnect(page, origin, model[0], {"max1": "green", "max2": "orange"}.get(model[0]),
+                                expect_frames=args.frames)
             if (root.parent / "motion").is_dir():
                 local = browser.new_context(viewport={"width": 1440, "height": 1000})
+                if args.frames:
+                    local.add_init_script("HTMLMediaElement.prototype.canPlayType=()=>''")
                 local.route("https://**/*", lambda route: route.abort())
                 tab = local.new_page()
                 tab.on("pageerror", lambda error: errors.append(str(error)))
                 source = (root.parent / "index.html").as_uri()
-                check_reconnect(tab, source, "pro2")
-                check_reconnect(tab, source, "max1", "green")
+                check_reconnect(tab, source, "pro2", expect_frames=args.frames)
+                check_reconnect(tab, source, "max1", "green", expect_frames=args.frames)
                 local.close()
             assert not errors, errors
             browser.close()

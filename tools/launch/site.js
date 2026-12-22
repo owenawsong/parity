@@ -1,15 +1,24 @@
 'use strict';
 const $ = s=>document.querySelector(s);
 const payload = $('#payload');
-const {art,page,media} = JSON.parse(payload.textContent);
+const {art,page,media,poseSeconds,grids,revision} = JSON.parse(payload.textContent);
 payload.remove();
+// Initial deep links should land on their target before a visitor can start
+// scrolling. Native smooth scrolling is reserved for intentional navigation.
+document.addEventListener('click',event=>{
+  if (event.target.closest('a[href^="#"]'))document.documentElement.classList.add('in-page');
+});
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const frameTemplate=$('#demo-frame').content.firstElementChild, stage=$('#stage'), shell=$('#screen');
 let frame=frameTemplate.cloneNode(false);
 const query=new URLSearchParams(location.search);
 let trial=selectedPair(query.get('model'),query.get('finish'));
 for(const img of document.querySelectorAll('img[data-art]'))img.src=art[img.dataset.art];
-let mode='home', trayHeight=530, demoReady=false, popupTimer, readyTimer, pendingBattery=false;
+// Reserve the preview's measured English layout until the preview host can
+// report its exact size. This keeps the first click on the same battery.
+const trayBaselines={pro3:486,pro2:486,pro1:447,airpods5:499,'airpods4-anc':499,max1:521,max2:573};
+const traySize=()=>trayBaselines[trial.model]??378;
+let mode='home', trayHeight=traySize(), demoReady=false, popupTimer, readyTimer, pendingBattery=false;
 const sections = new Set(['home','tray','audioMotion','micSetup','pulse','controls','windows']);
 const share=$('#share'),manual=$('#manual-share');
 // A shared tour opens the section only. Never include local state, adapter text,
@@ -51,7 +60,10 @@ function watchFirstPaint(){
     if(!demoReady&&visibleStage&&!document.hidden)$('#loading').textContent='The demo didn’t load. Try the reset button or open this page in Edge.';
   },9500);
 }
-new IntersectionObserver(([entry])=>{visibleStage=entry.isIntersecting;watchFirstPaint();}).observe(stage);
+new IntersectionObserver(entries=>{
+  visibleStage=entries.at(-1).isIntersecting;
+  watchFirstPaint();
+}).observe(stage);
 document.addEventListener('visibilitychange',watchFirstPaint);
 function notice(message){
   $('#toast').textContent=message; $('#toast').classList.add('visible');
@@ -64,12 +76,16 @@ function size() {
   const gutter=stage.clientWidth<500?24:40;
   const available=stage.clientWidth-gutter, height=stage.clientHeight-gutter;
   // Give the actual app less space before scaling its text and controls.
-  const w=tray?344:Math.min(520,Math.max(376,available));
-  const h=tray?trayHeight:Math.min(650,Math.max(624,height));
+  // The narrow app uses a top tab bar. Give it room for the complete final
+  // row at phone sizes, and leave extra height for over-ear batteries.
+  const headphones=trial.model.startsWith('max');
+  const w=tray?344:available>=441?520:Math.min(440,Math.max(376,available));
+  const h=tray?trayHeight:w<441?(headphones?692:660):headphones?700:Math.min(650,Math.max(630,height));
   const scale=Math.min(1,available/w,height/h);
-  const zoom=CSS.supports('zoom','1');
-  Object.assign(frame.style,{width:w+'px',height:h+'px',zoom:zoom?scale:'',
-    transform:zoom||scale===1?'none':'scale('+scale+')'});
+  // CSS zoom in WebKit scales both the embedded viewport and its content.
+  // Fit the completed UI once so taps and the painted edges agree.
+  Object.assign(frame.style,{width:w+'px',height:h+'px',
+    transform:scale===1?'none':'scale('+scale+')'});
   Object.assign(shell.style,{width:Math.ceil(w*scale)+'px',height:Math.ceil(h*scale)+'px'});
 }
 new ResizeObserver(size).observe(stage);
@@ -81,6 +97,7 @@ const post = msg=>frame.contentWindow.postMessage(msg,'*');
 function view(name,scroll=false,battery=false) {
   pendingBattery=battery;
   if(name==='pulse'&&trial.model!=='pro3')name='home';
+  if(deferredDemo)launch(name,battery);
   const wasTray=mode==='tray';mode=name;markTab();size();
   if(demoReady) {
     if(wasTray || mode==='tray') post({pairsidePreview:true,presentation:mode==='tray'?'tray':'full'});
@@ -119,14 +136,25 @@ window.addEventListener('message',event=>{
 });
 for(const b of document.querySelectorAll('[data-tab]')) b.addEventListener('click',()=>view(b.dataset.tab));
 for(const b of document.querySelectorAll('[data-tour]')) b.addEventListener('click',()=>{
-  // Sample readings and onboard EQ in these two examples refer to Pro 3.
+  // Every earbud model can open a charge alert. The host only simulates
+  // onboard EQ for Pro 3 and Max has no right earbud.
   const battery=b.dataset.battery==='right';
-  if(trial.model!=='pro3' && b.dataset.tour!=='micSetup')startPair(selectedPair('pro3'),b.dataset.tour,battery);
+  if(b.dataset.example==='pro3')startPair(selectedPair('pro3'),b.dataset.tour,battery);
   else view(b.dataset.tour,true,battery);
 });
+function markPair(){
+  $('#demo-pair').hidden=!trial.fromPicker && trial.model==='pro3';
+  $('#demo-name').textContent=trial.name+(trial.shade?' · '+trial.shade:'');
+  const battery=$('[data-battery=right]'),eq=$('[data-tour=audioMotion]');
+  battery.dataset.example=trial.model.startsWith('max')?'pro3':'';
+  battery.firstChild.textContent=battery.dataset.example?'Try a Pro 3 alert ':'Try a charge alert ';
+  eq.dataset.example=trial.model==='pro3'?'':'pro3';
+  eq.firstChild.textContent=eq.dataset.example?'Try the Pro 3 EQ ':'Adjust the EQ ';
+}
 $('#start-demo').addEventListener('click',e=>{e.preventDefault();view('tray',true);});
 $('[data-focus-preview]').addEventListener('click',e=>{e.preventDefault();view('home',true);});
-let srcdoc;
+const hosted=page==='./preview.html';
+let deferredDemo;
 const initial=query.get('demo') || (innerWidth<=480?'tray':null);
 let firstLaunch=true, loadId=0;
 function localMotion(artId){
@@ -140,21 +168,34 @@ function localMotion(artId){
 }
 async function launch(requested,battery=false){
   const request=++loadId;
+  deferredDemo?.disconnect();deferredDemo=null;
+  markPair();
   pendingBattery=battery;
-  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');mode=innerWidth<=480?'tray':'home';trayHeight=530;markTab();size();
+  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');mode=innerWidth<=480?'tray':'home';trayHeight=traySize();markTab();size();
   shell.inert=true;
   $('#loading').hidden=false;$('#loading').textContent='Opening the demo…';
-  // A parser-created blank frame can restore its old history entry over srcdoc
-  // when returning from Credits in Edge. Mount one complete document per visit.
+  // A parser-created blank frame can restore its old history entry when
+  // returning from Credits in Edge. Mount one complete document per visit.
   frame=frameTemplate.cloneNode(false);
   shell.replaceChildren();
+  const frames=!HTMLVideoElement.prototype.requestVideoFrameCallback ||
+    !document.createElement('video').canPlayType('video/webm; codecs="vp9"') ||
+    ['mp4','frames'].includes($('#viewer').dataset.format);
   let loadMotion='';
   if(location.protocol==='file:'&&art['local-pro3-loop.webm'].startsWith('./web/')){
-    const clips=await localMotion(trial.art);
+    const clips=await localMotion(trial.art+(frames?'-frames':''));
     if(request!==loadId)return;
-    loadMotion='window.__motion='+JSON.stringify(clips)+';';
+    loadMotion=(frames?'window.__sheets=':'window.__motion=')+JSON.stringify(clips)+';';
   }
-  frame.srcdoc=srcdoc.replace('<script>',()=>'<script>'+loadMotion+'window.__pair='+JSON.stringify({model:trial.model,finish:trial.finish,listening:trial.listening})+';');
+  const sample={model:trial.model,finish:trial.finish,listening:trial.listening||'',frames};
+  if(hosted){
+    // Just the whitelisted model, finish and mode. Fragments stay in the
+    // browser and allow the preview document to be reused across models.
+    frame.src=page+'?v='+revision+'#'+new URLSearchParams(sample);
+  }else{
+    const preload=loadMotion+'window.__pair='+JSON.stringify(sample)+';window.__art='+JSON.stringify(art)+';';
+    frame.srcdoc=page.replace('<script>',()=>'<script>'+preload);
+  }
   shell.replaceChildren(frame);size();
   if(requested){mode=requested;markTab();size();}
   else if(firstLaunch && sections.has(initial)){
@@ -172,37 +213,29 @@ function startPair(pair,section='home',battery=false){
   $('#experience').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'center'});
 }
 $('#reset').addEventListener('click',()=>{
-  if(!srcdoc)return;
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
   launch();
   notice('Demo reset.');
 });
-function recordSleeve(){
-  // An original printed sleeve for the simulated player. No music service,
-  // visitor media, third-party cover image or full desktop capture is needed.
-  const c=document.createElement('canvas'); c.width=c.height=144;
-  const g=c.getContext('2d'); if(!g)return null;
-  g.fillStyle='#a9cffe'; g.fillRect(0,0,144,144);
-  g.translate(90,81); g.rotate(-.29);
-  const disk=g.createConicGradient(.15,0,0);
-  for(const [offset,color] of [[0,'#101838'],[.16,'#314585'],[.26,'#121932'],[.42,'#050812'],[.65,'#29396c'],[.76,'#161e40'],[.9,'#050812'],[1,'#101838']])disk.addColorStop(offset,color);
-  function circle(r,color){g.fillStyle=color;g.beginPath();g.arc(0,0,r,0,2*Math.PI);g.fill();}
-  circle(73,disk);
-  g.strokeStyle='#b5d7ff55';g.lineWidth=.6;
-  for(let i=29;i<73;i+=2.6){g.beginPath();g.arc(0,0,i,0,2*Math.PI);g.stroke();}
-  circle(25,'#3959ff');circle(5,'#d5eaff');
-  g.setTransform(1,0,0,1,0,0);g.fillStyle='#21367a';g.fillRect(9,9,27,4);g.fillRect(9,16,15,2);
-  return c.toDataURL();
-}
 function boot(){
-  let tile=null;try {tile=recordSleeve();}catch{}
-  // Each video is requested only when the app enters that connection state.
-  const preload='window.__cover='+JSON.stringify(tile)+';window.__art='+JSON.stringify(art)+';';
-  srcdoc=page.replace('<script>','<script>'+preload);
+  // Don't download a desktop app that isn't on screen when someone follows
+  // a direct product or setup link. Reserve its space before native navigation.
+  if(hosted&&['#models','#install','#adapter'].includes(location.hash)){
+    mode=sections.has(initial)?initial:'home';markPair();markTab();size();
+    deferredDemo=new IntersectionObserver(entries=>{
+      if(deferredDemo&&entries.at(-1).isIntersecting)launch();
+    },{rootMargin:'160px'});
+    // Chromium can report the top of the page before its native fragment jump.
+    // Attach after that jump so a gallery visit never boots a hidden desktop.
+    window.addEventListener('load',()=>{
+      requestAnimationFrame(()=>requestAnimationFrame(()=>deferredDemo?.observe(stage)));
+    },{once:true});
+    return;
+  }
   launch();
 }
 boot();
-mountFinder(media,trial,startPair);
+mountFinder(media,trial,startPair,poseSeconds,grids);
 // Mirrors the *caution* outcomes of installer/AdapterCheck.cs. No USB or Bluetooth API access.
 const radio=$('#usb'),verdict=$('#verdict');
 $('#adapter-link').addEventListener('click',event=>{

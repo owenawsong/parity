@@ -1,6 +1,7 @@
 """Exercise the live gallery, gestures and the real motion files in an isolated browser."""
 import argparse
 import json
+import re
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -121,16 +122,23 @@ def gallery(page,url,output,format_test=False):
     page.locator('#next').click()
     expect(page.locator('#turn-media .product')).to_have_attribute('data-art','pro3')
     page.locator('#still').evaluate('i=>i.decode()')
+    assert page.locator('#still').get_attribute('src').endswith('local-pro3-open.webp')
     assert not page.locator('#spin').get_attribute('src')
     page.locator('#turn-media').press('ArrowRight')
-    page.wait_for_function("()=>document.querySelector('#spin').currentTime>.1&&!document.querySelector('#spin').seeking",timeout=6000)
+    # A cold turn starts exactly one step from the reduced-motion poster, not at zero.
+    page.wait_for_function("""()=>{const v=document.querySelector('#spin');
+        return Math.abs(v.currentTime-4.55)<.025&&!v.seeking&&v.closest('.product').dataset.view==='loop'}""",timeout=6000)
     expect(page.locator('#spin')).to_have_js_property('paused',True)
+    before=page.locator('#spin').evaluate('v=>v.currentTime/v.duration')
     p=page.locator('#turn-media').bounding_box()
     page.mouse.move(p['x']+6,p['y']+p['height']/2)
     page.mouse.down()
     page.mouse.move(p['x']+p['width']*.36,p['y']+p['height']/2,steps=12)
     page.mouse.up()
-    page.wait_for_function("()=>document.querySelector('#spin').currentTime>1.5&&!document.querySelector('#spin').seeking",timeout=6000)
+    # This drag crosses the six-second seam. Compare the actual angular travel.
+    page.wait_for_function("""before=>{const v=document.querySelector('#spin');
+        const delta=(v.currentTime/v.duration-before+1)%1;
+        return delta>.37&&delta<.43&&!v.seeking}""",arg=before,timeout=6000)
     expect(page.locator('#spin')).to_have_js_property('paused',True)
     page.locator('#motion').click()
     playing(page,'pro3',ext)
@@ -156,6 +164,17 @@ def gallery(page,url,output,format_test=False):
     page.locator('#try-pair').click()
     expect(page.locator('#screen.ready')).to_have_css('opacity','1')
     expect(page.frames[1].locator('.wp-body')).to_contain_text('AirPods 3')
+    expect(page.locator('#modes [data-choice]')).to_have_count(0)
+    for dest in ('tray','micSetup'):
+        reveal(page)
+        page.locator(f'#modes [data-panel="{dest}"]').click()
+        page.locator('#try-pair').click()
+        expect(page.locator('#screen.ready')).to_have_css('opacity','1')
+        expect(page.locator(f'[data-tab="{dest}"]')).to_have_attribute('aria-pressed','true')
+        if dest=='tray':
+            expect(page.frames[1].locator('html')).to_have_attribute('data-presentation','tray')
+        else:
+            expect(page.frames[1].locator('.wp-body')).to_have_attribute('data-page','micSetup')
     page.emulate_media(reduced_motion='reduce')
     reveal(page)
     page.locator('#previous').click()
@@ -191,31 +210,142 @@ def gallery(page,url,output,format_test=False):
         modelToDemo=True,carriedListeningMode=True,rapidSwitching=True),indent=2)+'\n')
 
 
+def animate_on_link(page,url,engine,out,force_frames=False):
+    """Check cold mobile links, real rendered movement and a complete picker-to-app visit."""
+    if force_frames:
+        page.add_init_script("HTMLMediaElement.prototype.canPlayType=()=>'';")
+    downloads=[]
+    page.on('request',lambda req:downloads.append(urlparse(req.url).path))
+    page.set_viewport_size({'width':390,'height':844})
+    page.goto(url+'?model=pro2#models')
+    expect(page.locator('#pair-label')).to_have_text('AirPods Pro 2')
+    expect(page.locator('#viewer')).to_be_in_viewport(ratio=.95)
+    assert abs(page.locator('#models').bounding_box()['y'])<2
+    assert page.locator('#pair').evaluate("()=>document.body.scrollWidth<=innerWidth")
+    # Compare the actual pixels. A poster can have the same dimensions as the
+    # movie, and a visible player with a paused decoder can still pass DOM checks.
+    turn=page.locator('#turn-media')
+    def moving(art):
+        expect(page.locator('.product')).to_have_attribute('data-art',art)
+        page.wait_for_function("""()=> {
+          const el=document.querySelector('.product');
+          const spin=document.querySelector('#spin');
+          return (el.dataset.view==='loop'&&spin.readyState>=2&&!spin.paused) ||
+            (el.dataset.view==='frames'&&Number(el.parentElement.getAttribute('aria-valuenow'))>0);
+        }""",timeout=14000)
+        first=turn.screenshot()
+        page.wait_for_timeout(320)
+        second=turn.screenshot()
+        assert first!=second,(engine,art,'turn is static')
+        return page.locator('#viewer').get_attribute('data-format')
+    formats=[moving('pro2')]
+    assert not set(downloads).intersection({'/ui.js','/preview.html'}),downloads
+    if force_frames:
+        assert formats==['frames']
+        assert not [f for f in downloads if f.endswith(('.webm','.mp4'))]
+    page.locator('#motion').click()
+    expect(page.locator('#motion')).to_have_attribute('data-paused','true')
+    turn.press('Home')
+    expect(turn).to_have_attribute('aria-valuenow','0')
+    turn.press('ArrowRight')
+    expect(turn).to_have_attribute('aria-valuenow',re.compile('1[456]'))
+    page.locator('#pair').tap()
+    expect(page.locator('#model-search')).not_to_be_focused()
+    page.locator('#option-max2').tap()
+    page.locator('[data-color=blue]').tap()
+    assert urlparse(page.url).fragment=='models'
+    assert 'model=max2' in page.url and 'finish=blue' in page.url
+    page.locator('#motion').tap()
+    formats.append(moving('max-blue'))
+    page.locator('[data-choice=off]').tap()
+    page.locator('#try-pair').tap()
+    expect(page.locator('#screen.ready')).to_have_css('opacity','1',timeout=12000)
+    expect(page.locator('#demo-name')).to_have_text('AirPods Max 2 · Blue')
+    inner=page.frames[1]
+    expect(inner.locator('input[name=nc][value=off]')).to_be_checked()
+    pic=inner.locator('.wp-battery__art:visible')
+    expect(pic).to_have_count(1)
+    assert pic.get_attribute('src').endswith('local-max-blue-headphone.webp')
+    assert pic.evaluate('i=>i.complete&&i.naturalWidth>0')
+    assert inner.evaluate('origin')=='null'
+    assert inner.evaluate('innerWidth')==376
+    expect(inner.locator('.wp-body')).to_be_visible()
+    assert inner.locator('.wp-body').evaluate('b=>b.scrollHeight<=b.clientHeight+1')
+    frame=page.locator('#demo').bounding_box()
+    shell=page.locator('#screen').bounding_box()
+    assert max(abs(frame[k]-shell[k]) for k in ('width','height'))<1.5,(frame,shell)
+    page.locator('#experience').screenshot(path=out/f'pair-{engine}.png')
+    page.locator('#demo-pair a').tap()
+    expect(page.locator('#viewer')).to_be_in_viewport(ratio=.95)
+    expect(page.locator('#pair-label')).to_have_text('AirPods Max 2')
+    expect(page.locator('[data-color=blue]')).to_have_attribute('aria-pressed','true')
+    print(engine,'mobile',formats,'rotating, lazy desktop, pause, keys, tap, Max 2 Blue, Off and back',flush=True)
+
+
+def frame_catalog(page,url):
+    """Decode and draw every fallback sheet. No video decoder or metadata is available."""
+    page.add_init_script("HTMLMediaElement.prototype.canPlayType=()=>'';")
+    page.goto(url+'?model=pro3#models')
+    variants=[]
+    for model in page.locator('#model-list [role=option]').evaluate_all('r=>r.map(e=>e.dataset.model)'):
+        page.locator('#pair').click()
+        page.locator('#option-'+model).click()
+        colors=page.locator('#finishes button').all() or [None]
+        for button in colors:
+            if button:button.click()
+            # Starting from a color change preserves the angle, so exercise both
+            # the automatically selected turn and the keyboard step.
+            expect(page.locator('.product')).to_have_attribute('data-view','frames',timeout=8000)
+            view=page.locator('.turn-frames')
+            player=page.locator('#turn-media')
+            player.press('Home')
+            expect(player).to_have_attribute('aria-valuenow','0')
+            page.wait_for_function("""()=> {
+                const canvas=document.querySelector('.turn-frames');
+                return canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data
+                    .some((x,i)=>i%4===3&&x>200)
+            }""",timeout=8000)
+            before=view.evaluate('c=>c.toDataURL()')
+            player.press('ArrowRight')
+            expect(player).to_have_attribute('aria-valuenow',re.compile('1[456]'))
+            page.wait_for_function("b=>document.querySelector('.turn-frames').toDataURL()!==b",arg=before,timeout=6000)
+            variants.append(page.locator('.product').get_attribute('data-art'))
+            page.locator('#motion').click()
+    assert len(set(variants))==19 and len(variants)==24,variants
+    print('Fallback rendered',len(variants),'choices with',len(set(variants)),'distinct turns',flush=True)
+
+
 if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('preview',type=Path)
     ap.add_argument('evidence',type=Path)
-    ap.add_argument('--mode',choices=('all','shots','webm','mp4'),default='all')
+    ap.add_argument('--mode',choices=('all','shots','webm','mp4','links','frames'),default='all')
+    ap.add_argument('--engine',choices=('edge','webkit','firefox'),default='edge')
     args=ap.parse_args()
     args.evidence.mkdir(parents=True,exist_ok=True)
     errors=[]
     with ThreadingHTTPServer(('127.0.0.1',0),partial(LocalFiles,directory=str(args.preview.resolve()/'web'))) as http, sync_playwright() as pw:
         Thread(target=http.serve_forever,daemon=True).start()
         base='http://127.0.0.1:'+str(http.server_port)+'/'
-        browser=pw.chromium.launch(channel='msedge',args=['--mute-audio','--disable-background-networking'])
+        browser=(pw.chromium.launch(channel='msedge',args=['--mute-audio','--disable-background-networking'])
+                 if args.engine=='edge' else getattr(pw,args.engine).launch())
         try:
-            for kind in (['shots','webm','mp4'] if args.mode=='all' else [args.mode]):
-                ctx=browser.new_context(viewport={'width':1370,'height':850})
+            for kind in (['shots','webm','mp4','links','frames'] if args.mode=='all' else [args.mode]):
+                ctx=browser.new_context(viewport={'width':1370,'height':850},has_touch=kind in ('links','frames'))
                 ctx.route('https://**/*',lambda r:r.abort())
                 tab=ctx.new_page()
                 tab.on('pageerror',lambda err:errors.append(str(err)[:200]))
                 if kind=='shots':shots(tab,base,args.evidence)
+                elif kind=='links':animate_on_link(tab,base,args.engine,args.evidence)
+                elif kind=='frames':
+                    animate_on_link(tab,base,args.engine+'-frames',args.evidence,True)
+                    frame_catalog(tab,base)
                 else:gallery(tab,base,args.evidence,kind=='mp4')
                 assert not errors,errors
                 ctx.close()
         except Exception:
             print('Page failures',errors,flush=True)
-            tab.screenshot(path=args.evidence/('failed-'+kind+'.png'))
+            tab.screenshot(path=args.evidence/('failed-'+args.engine+'-'+kind+'.png'))
             raise
         finally:
             browser.close()
