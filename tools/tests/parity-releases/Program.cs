@@ -30,6 +30,11 @@ var preview = Release("0.33.0", true, body: "### Better calls\r\n\r\n[bad](https
 var stable = Release("0.32.10", body: "<em>skip me</em>\nTrimmed first line");
 var mixed = new[] { Release("0.32.9"), Release("1.0.0", draft: true), preview, stable, Release("0.32.2") };
 var offered = Pick(true, mixed);
+Require(ParityReleases.State(null, new Version(0, 32, 10)) == "empty" &&
+    ParityReleases.State(offered, new Version(0, 33, 0, 0)) == "current" &&
+    ParityReleases.State(Pick(false, mixed), new Version(0, 33, 0)) == "ahead" &&
+    ParityReleases.State(offered, new Version(0, 32, 10)) == "available",
+    "Preview opt-in, stable rollback guard or normalized version status failed.");
 Require(offered?.Page == "https://github.com/owenawsong/parity/releases/tag/v0.33.0" &&
     offered.Preview && offered.Summary == "Better calls", "Preview link, channel or notes mismatch.");
 Require(Pick(false, mixed) is { Version: "0.32.10", Summary: "Trimmed first line" }, "Numeric stable channel selection failed.");

@@ -8,7 +8,8 @@ namespace WPods.Core;
 // A manual browser hand-off. The updater for the upstream service must never run from Parity.
 internal sealed record ParityRelease(string Version, bool Preview, string Summary)
 {
-    public string Page => "https://github.com/owenawsong/parity/releases/tag/v" + Version;
+    public const string Index = "https://github.com/owenawsong/parity/releases";
+    public string Page => Index + "/tag/v" + Version;
 }
 
 internal static class ParityReleases
@@ -36,11 +37,21 @@ internal static class ParityReleases
         return Select(await response.Content.ReadAsByteArrayAsync(token).ConfigureAwait(false), preview);
     }
 
-    public static bool IsNewer(ParityRelease release, Version installed)
+    public static string State(ParityRelease? release, Version installed) =>
+        release == null ? "empty" : Compare(release, installed) switch
+        {
+            > 0 => "available",
+            < 0 => "ahead",
+            _ => "current"
+        };
+
+    public static bool IsNewer(ParityRelease release, Version installed) => Compare(release, installed) > 0;
+
+    private static int Compare(ParityRelease release, Version installed)
     {
         Version candidate = new(release.Version);
-        return new Version(candidate.Major, candidate.Minor, candidate.Build, Math.Max(0, candidate.Revision)) >
-            new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build), Math.Max(0, installed.Revision));
+        return new Version(candidate.Major, candidate.Minor, candidate.Build, Math.Max(0, candidate.Revision)).CompareTo(
+            new Version(installed.Major, installed.Minor, Math.Max(0, installed.Build), Math.Max(0, installed.Revision)));
     }
 
     internal static ParityRelease? Select(ReadOnlyMemory<byte> payload, bool preview)

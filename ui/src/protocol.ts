@@ -262,7 +262,7 @@ export type UpdateInfo = {
   managedExternally?: boolean;
   serviceVersion?: string;
   includePreviews?: boolean;
-  releaseState?: 'idle' | 'checking' | 'current' | 'empty' | 'failed' | 'available';
+  releaseState?: 'idle' | 'checking' | 'current' | 'ahead' | 'empty' | 'failed' | 'available';
   releaseVersion?: string | null;
   releaseSummary?: string | null;
   releasePreview?: boolean;
@@ -692,6 +692,7 @@ export type MainToHost =
         | 'checkUpdate'
         | 'updateNow'
         | 'dismissUpdate'
+        | 'openReleaseIndex'
         | 'openReleaseNotes'
         | 'openIssueForm'
         | 'openAddDevice'

@@ -199,6 +199,8 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
       </section>
       <footer class="wp-settings-footer">
         <p ref={aboutRow} hidden><span l:text="app.name" /> · <span ref={aboutVersion} /></p>
+        {isPairside && <button type="button" class="wp-btn wp-btn--secondary"
+          onclick={() => ctx.go('legal', 'updates')} l:text="update.title" />}
         {legal.el}
       </footer>
     </div>
@@ -277,7 +279,7 @@ export const createWindowsSettings = (ctx: Ctx): Page => {
 
   const renderUpdate = (): void => {
     const u = store.update;
-    const external = u.managedExternally === true;
+    const external = isPairside || u.managedExternally === true;
     setHidden(updateGroup, external);
     setHidden(aboutRow, !external);
     if (external) {

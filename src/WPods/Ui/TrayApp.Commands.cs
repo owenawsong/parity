@@ -48,12 +48,8 @@ internal sealed partial class TrayApp
             var release = await ParityReleases.LatestAsync(_prefs.IncludePreviewReleases, cancel.Token);
             if (cancel.IsCancellationRequested || _exiting) return;
             Version installed = typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0, 0);
-            if (release != null && ParityReleases.IsNewer(release, installed))
-            {
-                _newRelease = release;
-                _releaseState = "available";
-            }
-            else _releaseState = release == null ? "empty" : "current";
+            _releaseState = ParityReleases.State(release, installed);
+            if (_releaseState == "available") _newRelease = release;
         }
         catch (Exception error) when (error is System.Net.Http.HttpRequestException or JsonException or OperationCanceledException or IOException)
         {
@@ -581,6 +577,9 @@ internal sealed partial class TrayApp
             case "openIssueForm" when AppIdentity.IsPairside:
                 // Never send a report, model, or connection details to the browser.
                 Launch("https://github.com/owenawsong/parity/issues/new/choose");
+                break;
+            case "openReleaseIndex" when AppIdentity.IsPairside && _releaseState == "failed":
+                Launch(ParityRelease.Index);
                 break;
             case "openReleaseNotes" when AppIdentity.IsPairside && _newRelease is { } published:
                 Launch(published.Page);

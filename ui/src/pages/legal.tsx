@@ -56,6 +56,7 @@ export const createLegal = (): Page => {
   let copy!: HTMLButtonElement;
   let updates!: HTMLElement, channel!: HTMLSelectElement, check!: HTMLButtonElement;
   let result!: HTMLParagraphElement, notes!: HTMLParagraphElement, release!: HTMLButtonElement;
+  let guidance!: HTMLParagraphElement, browse!: HTMLButtonElement;
   let copiedTimer = 0;
   let revision = 0;
   const build = () => OWNER_PREVIEW ? ' · ' + t('nav.ownerPreview') : '';
@@ -109,11 +110,16 @@ export const createLegal = (): Page => {
           <div role="status" aria-live="polite" aria-atomic="true">
             <p ref={result} />
             <p hidden ref={notes} />
+            <p hidden ref={guidance} />
           </div>
           <div class="wp-about__update-actions">
             <button type="button" ref={release} class="wp-btn wp-btn--primary" hidden
               onclick={() => post({ type: 'openReleaseNotes' })}>
               <span l:text="about.viewRelease" /><Icon name="external" />
+            </button>
+            <button type="button" ref={browse} class="wp-btn wp-btn--secondary" hidden
+              onclick={() => post({ type: 'openReleaseIndex' })}>
+              <span l:text="about.browseReleases" /><Icon name="external" />
             </button>
             <button type="button" ref={check} class="wp-btn wp-btn--secondary"
               onclick={() => post({ type: 'checkUpdate' })} l:text="update.check" />
@@ -158,12 +164,18 @@ export const createLegal = (): Page => {
       channel.disabled = busy;
       setDisabled(check, busy);
       setHidden(release, !found);
+      setHidden(browse, u.releaseState !== 'failed');
       setText(result, found
         ? t(u.releasePreview ? 'about.newPreview' : 'about.newRelease', { version: u.releaseVersion ?? '' })
         : t(busy ? 'update.checking' : u.releaseState === 'failed' ? 'about.checkFailed' :
+          u.releaseState === 'ahead' ? 'about.ahead' :
           u.releaseState === 'current' ? 'about.current' : u.releaseState === 'empty' ? 'about.noRelease' : 'about.manualCheck'));
       setHidden(notes, !found || !u.releaseSummary);
-      setText(notes, u.releaseSummary ?? '');
+      setText(notes, found ? u.releaseSummary ?? '' : '');
+      const stableHint = u.includePreviews === false && !busy && u.releaseState !== 'failed';
+      setHidden(guidance, !found && !stableHint);
+      setText(guidance, found ? t('about.install', { version: u.releaseVersion ?? '' }) :
+        stableHint ? t('about.betaHint') : '');
     } },
     leave: resetCopy,
   };
