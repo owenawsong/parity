@@ -4,7 +4,10 @@ internal enum ConnectionEvent
 {
     LinkUp, LinkDown, ControlsOpening, ControlsReady, ControlsUnavailable,
     ControlsClosed, HandshakeTimedOut, RetriesExhausted,
-    TrackingReady, MotionMissing, CalibrationTimedOut, MotionInterrupted
+    TrackingReady, MotionMissing, CalibrationTimedOut, MotionInterrupted,
+    UncertainPlayer, NoPlayer, PauseSkipped, Pause, ManualPause, SleepPause, Resume,
+    OutputChanged, TrackChanged, PlayDeclined, ResumeSkipped, Expired, Call, Unavailable,
+    MicOn, MicStop, MicOff, MicFailed, EqSent, EqFailed
 }
 
 // Bounded to this app session. Only the selected pair's event types, times,

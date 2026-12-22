@@ -1,7 +1,9 @@
 import { createLayoutPreferences } from '../components/layoutPreferences';
 import { createSwitchRow } from '../components/switchRow';
-import { setChecked, setDisabled, setHidden, setText } from '../dom';
-import { hasImportedArtwork, headphoneFinishes } from '../hardwareArt';
+import { quickControlChoices } from '../quickControls';
+import { Icon } from '../icons';
+import { setAttr, setChecked, setDisabled, setHidden, setText } from '../dom';
+import { deviceArtwork, hasImportedArtwork, headphoneFinishes } from '../hardwareArt';
 import { isPairside, post } from '../host';
 import { t, type LabelKey } from '../i18n';
 import type { Theme } from '../protocol';
@@ -77,14 +79,27 @@ const createThemePicker = (onChange: () => void) => {
 export function createAppearance(ctx: Ctx): Page {
   let headphoneGroup!: HTMLElement;
   let finishPicker!: HTMLSelectElement;
+  const finishImage = new Image();
+  finishImage.alt = '';
   let finishModel: string | undefined;
   let artworkInfo: HTMLParagraphElement | undefined;
+  let artwork!: HTMLElement;
   let importArtwork: HTMLButtonElement | undefined;
   let clearArtwork: HTMLButtonElement | undefined;
   const layout = createLayoutPreferences(ctx);
+  const player = createSwitchRow({
+    id: 'overviewPlayer', icon: 'play', title: 'appearance.overviewPlayer', desc: null,
+    onChange: value => {
+      store.hideOverviewPlayer = !value;
+      ctx.update('windows', 'nowPlaying');
+      post({ type: 'setOverviewPlayer', value });
+    },
+  });
+  player.desc.hidden = true;
   const theme = createThemePicker(() => ctx.update('windows'));
   const accent = createSwitchRow({
     id: 'accentTitle',
+    icon: 'appearance',
     title: 'windows.accent',
     desc: 'windows.accentDesc',
     onChange: (value) => {
@@ -93,28 +108,65 @@ export function createAppearance(ctx: Ctx): Page {
     },
   });
   const motion = createSwitchRow({
-    id: 'appearanceMotion', title: 'appearance.reduceMotion', desc: 'appearance.motionHint',
+    id: 'appearanceMotion', icon: 'pause', title: 'appearance.reduceMotion', desc: 'appearance.motionHint',
     onChange: value => {
       store.reduceMotion = value;
       post({ type: 'setReduceMotion', value });
     },
   });
+  let quickSection!: HTMLDetailsElement;
+  let quickCount!: HTMLSpanElement;
+  let openTray!: HTMLButtonElement;
+  const quickList = document.createDocumentFragment();
+  const shortcuts = quickControlChoices.map(
+    ({ bit, title, icon }) => {
+      const control = createSwitchRow({
+        id: `quickShortcut${bit}`, title, icon, desc: null,
+        onChange: visible => {
+          store.quickControls = visible ? store.quickControls | bit : store.quickControls & ~bit;
+          ctx.update('windows');
+          post({ type: 'setQuickControls', value: store.quickControls });
+        },
+      });
+      control.desc.hidden = true;
+      quickList.append(control.row);
+      return { bit, ...control };
+    });
   const el = (
     <div class="wp-page wp-preferences wp-appearance-page">
       <section class="wp-group">
         <h2 class="wp-group__title" l:text="windows.theme" />
-        <div class="wp-list">
-          <div class="wp-row wp-row--stack">{theme.el}<p class="wp-row__desc" id="windowsThemeDesc" l:text="windows.themeDesc" /></div>
+        <div class="wp-list wp-settings-rows">
+          <div class="wp-theme-options">{theme.el}<p class="wp-row__desc" id="windowsThemeDesc" l:text="windows.themeDesc" /></div>
           {accent.row}
+          {motion.row}
         </div>
       </section>
       <section class="wp-group">
-        <h2 class="wp-group__title" l:text="appearance.window" />
-        <div class="wp-list">{motion.row}{layout.order}{layout.size}</div>
+        <h2 class="wp-group__title" l:text={isPairside ? 'settings.windowAndTray' : 'appearance.window'} />
+        <div class="wp-list wp-settings-rows">
+          {layout.order}
+          {isPairside && player.row}
+          {isPairside && <details class="wp-settings-fold" ref={quickSection}>
+            <summary class="wp-row">
+              <span class="wp-row__lead"><Icon name="compact" /></span>
+              <span class="wp-row__text"><span class="wp-row__title" l:text="window.quickControls" /></span>
+              <span class="wp-row__desc" ref={quickCount} />
+              <Icon name="chevron-down" />
+            </summary>
+            <p class="wp-row__desc wp-quick-hint" l:text="quick.hint" />
+            {quickList}
+            <div class="wp-quick-links">
+              <button type="button" class="wp-link" l:text="quick.keys" onclick={() => ctx.go('hotkeys', 'quick')} />
+              <button type="button" class="wp-link" l:text="quick.open" ref={openTray} onclick={() => post({ type: 'openCompactWindow' })} />
+            </div>
+          </details>}
+          {layout.size}
+        </div>
       </section>
-      {isPairside && <section class="wp-group">
+      {isPairside && <section class="wp-group" ref={artwork}>
         <h2 class="wp-group__title" l:text="artwork.title" />
-        <div class="wp-list">
+        <div class="wp-list wp-settings-rows">
           <div class="wp-row wp-row--stack">
             <p class="wp-row__desc" role="status" ref={artworkInfo} />
             <div class="wp-artwork-actions">
@@ -128,8 +180,9 @@ export function createAppearance(ctx: Ctx): Page {
       </section>}
       <section class="wp-group" ref={headphoneGroup} hidden>
         <h2 class="wp-group__title">AirPods Max</h2>
-        <div class="wp-list">
-          <label class="wp-row">
+        <div class="wp-list wp-settings-rows">
+          <label class="wp-row wp-finish-picker">
+            {finishImage}
             <span class="wp-row__text"><span class="wp-row__title" id="headphoneFinishTitle" l:text="appearance.maxFinish" /></span>
             <select class="wp-choice" aria-labelledby="headphoneFinishTitle" ref={finishPicker} onchange={() => {
               const device = current();
@@ -143,12 +196,18 @@ export function createAppearance(ctx: Ctx): Page {
     </div>
   ) as HTMLDivElement;
   return {
-    el, anchors: { order: layout.order, motion: motion.row, size: layout.size, finish: finishPicker },
+    el, anchors: { order: layout.order, motion: motion.row, size: layout.size, finish: finishPicker,
+      ...(isPairside ? { quickControls: quickSection, overviewPlayer: player.row, artwork } : {}) },
     enter: () => { if (isPairside) post({ type: 'readArtworkStatus' }); },
     sections: { windows: () => {
       theme.set(getTheme());
       setChecked(accent.input, getUseAccent());
       setChecked(motion.input, store.reduceMotion);
+      setChecked(player.input, !store.hideOverviewPlayer);
+      for (const item of shortcuts) setChecked(item.input, !!(store.quickControls & item.bit));
+      if (quickCount) setText(quickCount, t('settings.trayCount', {
+        count: shortcuts.filter(item => item.input.checked).length, total: shortcuts.length,
+      }));
       layout.render();
       renderFinish();
       if (artworkInfo && importArtwork && clearArtwork) {
@@ -159,7 +218,10 @@ export function createAppearance(ctx: Ctx): Page {
         setDisabled(clearArtwork, !!state?.busy);
         setHidden(clearArtwork, state?.notice === 'cleared' || (!hasImportedArtwork && state?.notice !== 'imported'));
       }
-    }, hero: renderFinish },
+    }, hero: () => {
+      renderFinish();
+      if (openTray) setHidden(openTray, !current());
+    } },
   };
   function renderFinish() {
     const device = current();
@@ -174,5 +236,8 @@ export function createAppearance(ctx: Ctx): Page {
     }
     const value = store.maxFinishes[device.id];
     finishPicker.value = finishes.some(finish => finish.id === value) ? value : '';
+    const image = deviceArtwork(device, false, finishPicker.value).headphone;
+    setAttr(finishImage, 'src', image ?? null);
+    setHidden(finishImage, !image);
   }
 }

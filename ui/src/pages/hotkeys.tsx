@@ -77,6 +77,7 @@ const GROUPS: GroupDef[] = [
     rows: [
       { action: 'connection.on', title: 'home.connect' },
       { action: 'connection.off', title: 'home.disconnect' },
+      ...(isPairside ? [{ action: 'connection.playback', title: 'hotkeys.movePlayback', desc: 'hotkeys.movePlaybackHint' } as const] : []),
     ],
   },
   {
@@ -158,6 +159,7 @@ const GROUPS: GroupDef[] = [
     title: 'app.name',
     rows: [
       { action: 'window.toggle', title: 'hotkeys.window', icon: 'window' },
+      ...(isPairside ? [{ action: 'window.quick', title: 'window.quickControls', icon: 'adjustments' } as const] : []),
     ],
   },
 ];
@@ -214,6 +216,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
   let empty!: HTMLDivElement;
   let emptyMessage!: HTMLParagraphElement;
   let announcement!: HTMLSpanElement;
+  let directory!: HTMLDivElement;
   let lastFilter = '';
   const expandedBeforeFilter = new Set<Group>();
 
@@ -238,6 +241,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
 
   const start = (row: Row): void => {
     if (recording === row) {
+      stop();
       return;
     }
     stop();
@@ -286,7 +290,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
     e.preventDefault();
     // Keeps Escape from also going back a page.
     e.stopPropagation();
-    if (e.repeat) {
+    if (e.repeat || e.isComposing) {
       return;
     }
     if (MODIFIER_KEYS.has(vk)) {
@@ -420,24 +424,26 @@ export const createHotkeys = (ctx: Ctx): Page => {
 
   const el = (
     <div class="wp-page wp-preferences wp-shortcuts">
-      <p class="wp-shortcut-intro" l:text="hotkeys.note" />
-      <div class="wp-shortcut-filters">
-        <div class="wp-search">
-          <Icon name="search" class="wp-search__icon" />
-          <input type="search" class="wp-search__input" ref={search} l:aria-label="hotkeys.search" l:placeholder="hotkeys.search"
-            oninput={() => render()} onkeydown={(e) => {
-              if (e.key === 'Escape' && search.value) {
-                e.preventDefault();
-                e.stopPropagation();
-                search.value = '';
-                render();
-              }
-            }} />
+      <div class="wp-shortcut-tools">
+        <p class="wp-shortcut-intro" l:text="hotkeys.note" />
+        <div class="wp-shortcut-filters">
+          <div class="wp-search">
+            <Icon name="search" class="wp-search__icon" />
+            <input type="search" class="wp-search__input" ref={search} l:aria-label="hotkeys.search" l:placeholder="hotkeys.search"
+              oninput={() => render()} onkeydown={(e) => {
+                if (e.key === 'Escape' && search.value) {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  search.value = '';
+                  render();
+                }
+              }} />
+          </div>
+          <button type="button" class="wp-shortcut-filter" aria-pressed="false" ref={assignedFilter}
+            onclick={() => { assignedOnly = !assignedOnly; render(); }}>
+            <span l:text="hotkeys.assigned" /><span ref={assignedCount} />
+          </button>
         </div>
-        <button type="button" class="wp-shortcut-filter" aria-pressed="false" ref={assignedFilter}
-          onclick={() => { assignedOnly = !assignedOnly; render(); }}>
-          <span l:text="hotkeys.assigned" /><span ref={assignedCount} />
-        </button>
       </div>
       <span class="wp-shortcut-announcement" role="status" ref={announcement} />
       <div class="wp-shortcut-empty" hidden ref={empty}>
@@ -449,6 +455,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
           search.focus();
         }} />
       </div>
+      <div class="wp-shortcut-directory" ref={directory} />
     </div>
   ) as HTMLDivElement;
   for (const def of GROUPS) {
@@ -477,7 +484,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
       list.append(row.el);
     }
     groups.push({ def, el: section, count, warning, rows });
-    el.append(section);
+    directory.append(section);
   }
   el.append(<section class="wp-group wp-shortcut-sounds"><div class="wp-list">{sounds.row}</div></section>);
 
@@ -511,10 +518,13 @@ export const createHotkeys = (ctx: Ctx): Page => {
     setAttr(row.clear, 'aria-label', `${t('hotkeys.clear')} · ${name}`);
     setClass(row.field, 'is-recording', isRecording);
     setClass(row.field, 'is-empty', !item && !isRecording);
+    setAttr(row.field, 'aria-pressed', String(isRecording));
     setHidden(row.clear, !item || isRecording);
     if (isRecording) {
+      setAttr(row.msg, 'role', 'status');
       if (held) {
         renderCaps(row.caps, modCaps(held));
+        row.caps.append(<span class="wp-hk-await" aria-hidden="true">…</span>);
       } else {
         row.caps.replaceChildren(t('hotkeys.press'));
       }
@@ -527,6 +537,7 @@ export const createHotkeys = (ctx: Ctx): Page => {
 
       return;
     }
+    setAttr(row.msg, 'role', null);
     const key = item ? keyCap(item.vk, item.char) : null;
     if (!item || !key) {
       row.caps.replaceChildren(
@@ -619,13 +630,30 @@ export const createHotkeys = (ctx: Ctx): Page => {
     setAttr(assignedFilter, 'aria-pressed', String(assignedOnly));
     setText(assignedCount, String(store.hotkeys.size));
     setHidden(empty, totalShown > 0);
+    setHidden(directory, totalShown === 0);
     if (!totalShown) setText(emptyMessage, t(terms.length ? 'hotkeys.noMatches' : 'hotkeys.noAssigned'));
     setText(announcement, filter ? t('hotkeys.matches', { count: totalShown }) : '');
     lastFilter = filter;
   };
 
+  const shortcut = (action: string) => {
+    const row = groups.flatMap(g => g.rows).find(item => item.def.action === action);
+    if (!row) return el;
+    // Direct links should work after filtering to assigned shortcuts.
+    // Keep the user's search when it already includes this action.
+    if (row.el.hidden) {
+      search.value = '';
+      assignedOnly = false;
+      render();
+    }
+    return row.field;
+  };
   return {
     el,
+    anchors: {
+      get quick() { return shortcut('window.quick'); },
+      get playback() { return shortcut('connection.playback'); },
+    },
     sections: { hotkeys: render, windows: render },
     leave: stop,
   };

@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);PARITY_BLUETOOTH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/BluetoothServiceIdentity.cs" />
+    <Compile Include="../../../src/StereoRecovery.cs" />
+    <Compile Include="../../../src/WPods.Service/*.cs"
+             Exclude="../../../src/WPods.Service/Program.cs;../../../src/WPods.Service/Log.cs;../../../src/WPods.Service/BluetoothRegistry.cs;../../../src/WPods.Service/Updater.cs;../../../src/WPods.Service/SessionLauncher.cs" />
+  </ItemGroup>
+</Project>

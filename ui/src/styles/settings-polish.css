@@ -42,7 +42,7 @@
 .wp-theme-picker {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 9px;
+  gap: 12px;
   min-inline-size: 0;
   padding: 0;
   margin: 0;
@@ -52,7 +52,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 5px;
+  gap: 8px;
   align-items: stretch;
   cursor: pointer;
   min-width: 0;
@@ -76,25 +76,6 @@
   min-width: 0;
   background: var(--bg-window);
 }
-.wp-theme-chip__window::before,
-.wp-theme-chip__window::after {
-  position: absolute;
-  content: '';
-}
-.wp-theme-chip__window::before {
-  inset: 16% 14% 20%;
-  border: 1px solid var(--border-subtle);
-  border-radius: 4px;
-  background: linear-gradient(var(--separator) 23%, var(--surface-card) 23%);
-}
-.wp-theme-chip__window::after {
-  inset-block-start: 52%;
-  inset-inline-start: 26%;
-  inline-size: 34%;
-  block-size: 10%;
-  border-radius: 3px;
-  background: var(--accent);
-}
 .wp-theme-chip:hover .wp-theme-chip__preview {
   border-color: var(--border-strong);
 }
@@ -116,7 +97,7 @@
 .wp-theme-chip__label {
   text-wrap: balance;
   overflow-wrap: anywhere;
-  font-size: 12px;
+  font-size: 13px;
   line-height: 16px;
   font-weight: 600;
   transition: color var(--dur-base) var(--ease-standard);
@@ -297,40 +278,47 @@
   }
 }
 
-.wp-case-finder {
+.wp-finder-page .wp-case-finder {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   justify-items: center;
-  padding: 30px 24px 22px;
+  padding: 24px 16px;
+  border-radius: 16px;
   text-align: center;
 }
-.wp-case-finder__art { width: 126px; height: 94px; object-fit: contain; margin-block-end: 18px; }
-.wp-case-finder__name { margin: 0 0 5px; color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
-.wp-case-finder__status { margin: 0; font-size: 21px; letter-spacing: -.02em; }
+.wp-case-finder__art { width: 144px; height: 108px; object-fit: contain; }
+.wp-case-finder__name { margin: 0; color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.wp-case-finder__status { margin: 0; font: 600 22px/1.25 var(--font-display); letter-spacing: -.02em; }
 .wp-case-finder__bars {
   display: grid;
   grid-template-columns: repeat(20, minmax(0, 1fr));
   align-items: end;
   gap: 4px;
-  width: min(100%, 285px);
-  height: 30px;
-  margin-block: 17px 11px;
+  width: min(100%, 304px);
+  height: 32px;
+  margin-block: 16px 12px;
 }
 .wp-case-finder__bars i {
   height: 42%;
   border-radius: 3px;
   background: color-mix(in srgb, currentColor 13%, transparent);
-  transition: background-color 150ms ease;
+  transition: background-color var(--dur-fast) var(--ease-standard);
 }
 .wp-case-finder__bars i:nth-child(n+6) { height: 56%; }
 .wp-case-finder__bars i:nth-child(n+11) { height: 73%; }
 .wp-case-finder__bars i:nth-child(n+16) { height: 94%; }
 .wp-case-finder__bars i.is-lit { background: var(--accent); }
 .wp-case-finder__details { color: var(--text-secondary); font-size: 12px; font-variant-numeric: tabular-nums; }
-.wp-case-finder__help { max-width: 38ch; margin: 12px auto 0; text-align: center; color: var(--text-secondary); }
-.wp-case-finder__battery { display: flex; align-items: center; justify-content: space-between; padding: 12px 16px; gap: 12px; }
-.wp-case-finder__battery > div { display: grid; gap: 2px; }
+.wp-finder-page .wp-case-finder__help { max-width: 46ch; margin: 16px auto 0; font-size: 13px; text-wrap: balance; color: var(--text-secondary); }
+.wp-finder-page .wp-case-finder__battery { display: flex; flex-direction: row; align-items: center; padding: 16px; gap: 12px; border-radius: 16px; }
+.wp-case-finder__battery > div { display: grid; gap: 4px; flex: 1; }
+.wp-case-finder__battery > svg { width: 18px; height: 18px; color: var(--text-secondary); }
 .wp-case-finder__battery > div span { color: var(--text-secondary); font-size: 12px; }
-.wp-case-finder__battery > span { font-variant-numeric: tabular-nums; font-weight: 650; }
+.wp-case-finder__battery > span { font-variant-numeric: tabular-nums; font-size: 18px; font-weight: 600; }
+@media (forced-colors: active) {
+  .wp-case-finder__bars i { forced-color-adjust: none; background-color: GrayText; }
+  .wp-case-finder__bars i.is-lit { background-color: Highlight; }
+}
 @media (prefers-reduced-motion: reduce) { .wp-case-finder__bars i { transition: none; } }
 .wp-signal {
   padding: 16px;

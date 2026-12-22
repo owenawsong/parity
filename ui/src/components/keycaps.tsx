@@ -86,6 +86,7 @@ export const modCaps = (mods: number): Cap[] => {
 
 const Key = (cap: Cap): HTMLElement => {
   const key = (<kbd class="wp-key" />) as HTMLElement;
+  key.title = cap.label;
   if (cap.icon) {
     key.append(<Icon name={cap.icon} class="wp-icon--sm" />);
   }

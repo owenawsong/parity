@@ -1,4 +1,4 @@
-import { setHidden, setText } from '../dom';
+import { setAttr, setHidden, setText } from '../dom';
 import { post } from '../host';
 import { t } from '../i18n';
 import { Icon } from '../icons';
@@ -18,6 +18,8 @@ export const createLanguage = (ctx: Ctx): Page => {
   let list!: HTMLDivElement;
   let autoGroup!: HTMLElement;
   let none!: HTMLParagraphElement;
+  let selected!: HTMLButtonElement;
+  let selectedName!: HTMLSpanElement;
   const rows: Row[] = [];
   const byCode = new Map<string, HTMLButtonElement>();
   const check = createCheck();
@@ -41,6 +43,7 @@ export const createLanguage = (ctx: Ctx): Page => {
       visible += Number(show);
     }
     setHidden(autoGroup, !!q);
+    setHidden(selected, !!q || !byCode.has(store.language));
     setHidden(none, visible > 0);
     if (!visible) setText(none, t('lang.noMatch', { query }));
     updateTabStop();
@@ -89,7 +92,13 @@ export const createLanguage = (ctx: Ctx): Page => {
           ref={search}
           oninput={filter}
           onkeydown={(e) => {
-            if (e.key === 'Escape' && search.value) {
+            if (e.isComposing) return;
+            if (e.key === 'Enter' && search.value && visibleOptions().length === 1) {
+              e.preventDefault();
+              const option = visibleOptions()[0];
+              option.focus();
+              option.click();
+            } else if (e.key === 'Escape' && search.value) {
               e.preventDefault();
               e.stopPropagation();
               search.value = '';
@@ -130,7 +139,14 @@ export const createLanguage = (ctx: Ctx): Page => {
           </div>
         </section>
         <section class="wp-group">
-          <h2 class="wp-group__title" l:text="lang.all" />
+          <div class="wp-group__title">
+            <h2 l:text="lang.all" />
+            <button class="wp-link" type="button" ref={selected} onclick={() => {
+              const current = byCode.get(store.language);
+              current?.focus({ preventScroll: true });
+              current?.scrollIntoView({ block: 'center' });
+            }}><Icon name="check" /><span ref={selectedName} /></button>
+          </div>
           <div
             class="wp-list"
             ref={list}
@@ -162,6 +178,7 @@ export const createLanguage = (ctx: Ctx): Page => {
           </span>
           {l.engName !== l.originalName ? <span class="wp-row__desc">{l.engName}</span> : ''}
         </span>
+        <span class="wp-language-code" aria-hidden="true">{l.code}</span>
         <Icon name="check" class="wp-row__check" />
       </button>
     ) as HTMLButtonElement;
@@ -180,6 +197,10 @@ export const createLanguage = (ctx: Ctx): Page => {
     el,
     sections: {
       langs: () => {
+        const language = store.languageByCode.get(store.language)?.originalName ?? '';
+        setText(selectedName, language);
+        setAttr(selected, 'aria-label', t('settings.currentLanguage', { language }));
+        setAttr(selectedName, 'lang', store.language || null);
         check(
           store.language === '' ? auto : (byCode.get(store.language) ?? null),
         );

@@ -16,7 +16,7 @@ using Microsoft.Win32;
 
 internal static class Setup
 {
-    internal enum Outcome { Ready, DesktopOnly, ApprovalCanceled, ControlsFailed, RestartRequired }
+    internal enum Outcome { DesktopOnly, ControlsInstalled, ApprovalCanceled, ControlsFailed, RestartRequired }
     private const string RuntimeKey = @"SOFTWARE\dotnet\Setup\InstalledVersions\x64";
     private const string EdgeKey = @"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}";
     private const string DotNetUrl = "https://aka.ms/dotnet/10.0/windowsdesktop-runtime-win-x64.exe";
@@ -115,6 +115,24 @@ internal static class Setup
                (Version.TryParse(user, out version) && version.Major > 0);
     }
 
+    internal static string RequiredComponents()
+    {
+        try
+        {
+            bool desktop = !HasDesktopRuntime(), web = !HasWebView();
+            if (!desktop && !web) return "";
+            string missing = desktop && web ? ".NET 10 Desktop Runtime and Edge WebView2" :
+                desktop ? ".NET 10 Desktop Runtime" : "Edge WebView2";
+            return "Setup will also download and install " + missing + " from Microsoft.";
+        }
+        catch (Exception e)
+        {
+            if (e is IOException || e is UnauthorizedAccessException || e is System.Security.SecurityException)
+                return "Setup checks for .NET 10 and WebView2 and installs missing components from Microsoft.";
+            throw;
+        }
+    }
+
     internal static void StopParityService()
     {
         using (var service = new System.ServiceProcess.ServiceController(BluetoothProvisioning.ServiceName))
@@ -127,7 +145,6 @@ internal static class Setup
 
     internal static Outcome Install(bool bluetooth, IProgress<string> status)
     {
-        EnsureDesktopClosed();
         string temp = NewTemp();
         try
         {
@@ -146,10 +163,8 @@ internal static class Setup
                     throw new InvalidOperationException("The WebView2 Runtime could not be detected after installation.");
             }
             InstallDesktop(null, status);
-            if (!bluetooth)
-                return BluetoothProvisioning.PendingRestart ? Outcome.RestartRequired :
-                    BluetoothProvisioning.Installed ? Outcome.Ready : Outcome.DesktopOnly;
-            status.Report("Waiting for administrator approval for AirPods controls…");
+            if (!bluetooth) return Outcome.DesktopOnly;
+            status.Report("Waiting for administrator approval to set up AirPods controls…");
             int result;
             try
             {
@@ -172,33 +187,11 @@ internal static class Setup
                 return Outcome.RestartRequired;
             if (result != 0)
                 return Outcome.ControlsFailed;
-            return Outcome.Ready;
+            return Outcome.ControlsInstalled;
         }
         finally { CleanTemp(temp); }
     }
 
-    private static void EnsureDesktopClosed()
-    {
-        foreach (var process in Process.GetProcessesByName(Path.GetFileNameWithoutExtension(DesktopExe)))
-        {
-            using (process)
-            {
-                string path;
-                try { path = process.MainModule.FileName; }
-                catch (InvalidOperationException) { continue; }
-                catch (Win32Exception) { continue; }
-                if (!String.Equals(path, DesktopExe, StringComparison.OrdinalIgnoreCase)) continue;
-                EventWaitHandle shutdown;
-                if (EventWaitHandle.TryOpenExisting(@"Local\Parity.Shutdown." + process.Id, out shutdown))
-                {
-                    using (shutdown) shutdown.Set();
-                    if (process.WaitForExit(12000)) continue;
-                }
-                if (!process.HasExited)
-                    throw new InvalidOperationException("Quit Parity from its tray menu before updating, then try again.");
-            }
-        }
-    }
 
     private static string NewTemp()
     {
@@ -312,142 +305,423 @@ internal static class Setup
 
 }
 
+internal sealed class SetupChoices
+{
+    private readonly Version targetVersion;
+    private readonly bool desktopInstalled;
+    private readonly Version desktopVersion;
+    private readonly BluetoothProvisioning.Installation controls;
+    private readonly bool? wPodsPresent;
+    internal readonly AdapterCheck Adapter;
+
+    internal bool WPodsPresent { get { return wPodsPresent == true; } }
+    internal bool CanChooseControls { get { return controls.Registered.HasValue && wPodsPresent == false && (Adapter == null || !Adapter.Missing); } }
+
+    private static readonly Version PackageVersion = InstalledFileVersion.Read(typeof(Setup).Assembly.Location);
+
+    internal static SetupChoices Detect()
+    {
+        bool desktopInstalled = File.Exists(Setup.DesktopExe);
+        Version desktopVersion = desktopInstalled ? InstalledFileVersion.Read(Setup.DesktopExe) : null;
+        var controls = BluetoothProvisioning.ReadInstallation();
+        bool? wPods = BluetoothProvisioning.ReadWPodsPresence();
+        // Managed adapters are already bound and need not enumerate as native Windows radios.
+        return new SetupChoices(PackageVersion, desktopInstalled, desktopVersion, controls, wPods,
+            controls.Registered == false && wPods == false ? AdapterCheck.Detect() : null);
+    }
+
+    internal SetupChoices(Version targetVersion, bool desktopInstalled, Version desktopVersion,
+        BluetoothProvisioning.Installation controls, bool? wPodsPresent, AdapterCheck adapter = null)
+    {
+        this.targetVersion = targetVersion;
+        this.desktopInstalled = desktopInstalled;
+        this.desktopVersion = desktopVersion;
+        this.controls = controls;
+        this.wPodsPresent = wPodsPresent;
+        Adapter = wPodsPresent == false && controls.Registered == false ? adapter : null;
+    }
+
+    private static string VersionSuffix(Version version)
+    {
+        return version == null ? "" : " " + version.ToString(version.Revision > 0 ? 4 : 3);
+    }
+
+    private string Action(bool installed, Version version)
+    {
+        if (!installed) return "Install";
+        if (version == null || targetVersion == null || version > targetVersion) return "Replace";
+        return version == targetVersion ? "Reinstall" : "Update";
+    }
+
+    private string DesktopAction { get { return Action(desktopInstalled, desktopVersion); } }
+
+    private bool FirstInstall { get { return !desktopInstalled && controls.Registered == false && wPodsPresent == false; } }
+    internal string Introduction
+    {
+        get
+        {
+            if (FirstInstall) return "Choose how Parity works with Bluetooth on this PC.";
+            if (!desktopInstalled && WPodsPresent) return "WPods already manages Bluetooth on this PC.";
+            return CurrentInstallations;
+        }
+    }
+
+    internal string DesktopDescription
+    {
+        get
+        {
+            if (FirstInstall) return "Pair and play through Windows Bluetooth. You can add AirPods controls later.";
+            return DesktopDetails;
+        }
+    }
+
+    internal string ControlsDescription
+    {
+        get
+        {
+            if (WPodsPresent) return "To use Parity’s Bluetooth service, remove WPods in Installed apps first.";
+            if (Adapter != null && Adapter.Missing) return "Live battery levels and listening modes need a supported Bluetooth adapter.";
+            if (FirstInstall) return "Add battery levels, listening modes and EQ. Setup needs administrator approval to install a Bluetooth service and signed USB/IP driver. Bluetooth may disconnect or require a restart.";
+            return ControlsDetails;
+        }
+    }
+
+    internal string Heading
+    {
+        get
+        {
+            string action = DesktopAction;
+            if (action == "Replace") return "Install Parity" + VersionSuffix(targetVersion);
+            return action + " Parity" + (action == "Update" && targetVersion != null ? " to" : "") + VersionSuffix(targetVersion);
+        }
+    }
+
+    internal string CurrentInstallations
+    {
+        get
+        {
+            string desktop = !desktopInstalled ? "The desktop app is not installed for this account." :
+                desktopVersion == null ? "The desktop app is installed. Its version is unknown." :
+                "Desktop app" + VersionSuffix(desktopVersion) + " is installed.";
+            return desktop + Environment.NewLine + DescribeControls();
+        }
+    }
+
+    private string Plan(string action, string component)
+    {
+        if (targetVersion == null)
+            return action + " " + component + (action == "Replace" ? " with the version in this setup." : ".");
+        string version = VersionSuffix(targetVersion);
+        if (action == "Update") return "Update " + component + " to" + version + ".";
+        if (action == "Replace") return "Replace " + component + " with version" + version + ".";
+        return action + " " + component + " at version" + version + ".";
+    }
+
+    internal string DesktopDetails
+    {
+        get
+        {
+            string plan = Plan(DesktopAction, "the desktop app");
+            if (controls.Registered == true)
+                return plan + (controls.Version == null ? " Keep the existing AirPods controls installation." :
+                    " Keep AirPods controls at" + VersionSuffix(controls.Version) + ".");
+            if (WPodsPresent) return plan + " WPods continues to manage Bluetooth.";
+            if (controls.Registered == false && wPodsPresent == false) return plan + " Pair and play through Windows Bluetooth.";
+            return plan;
+        }
+    }
+
+    internal string ControlsDetails
+    {
+        get
+        {
+            if (WPodsPresent)
+                return "WPods manages Bluetooth. Remove it in Installed apps before choosing Parity’s AirPods controls.";
+            if (Adapter != null && Adapter.Missing)
+                return "Battery readings and listening modes need a supported USB Bluetooth radio. You can add controls later.";
+            if (controls.Registered == null)
+                return "Check again to verify the existing Bluetooth service. You can still set up the desktop app.";
+            if (!CanChooseControls)
+                return "Setup could not check whether WPods manages Bluetooth. You can still set up the desktop app.";
+            string action = Action(controls.Registered == true, controls.Version);
+            string features = controls.Registered == false ? " Battery readings and listening modes use a Bluetooth service and signed USB/IP driver." : "";
+            return Plan(action, "AirPods controls") + features +
+                " Administrator approval is required. Bluetooth may disconnect and Windows may need to restart.";
+        }
+    }
+
+    internal string ActionLabel(bool includeControls)
+    {
+        return DesktopAction + (includeControls ? " with AirPods controls" : " desktop app only");
+    }
+
+    private string DescribeControls()
+    {
+        if (controls.Registered == false) return "Parity AirPods controls are not installed.";
+        if (controls.Registered == null) return "Setup could not check for installed AirPods controls.";
+        string version = controls.Version == null ? "AirPods controls are registered. Their version is unknown." :
+            "AirPods controls" + VersionSuffix(controls.Version) + " are installed.";
+        switch (controls.State)
+        {
+            case BluetoothProvisioning.ServiceState.RestartPending:
+                return version + " A Windows restart is pending.";
+            case BluetoothProvisioning.ServiceState.Running:
+                return version + " The Bluetooth service is running.";
+            case BluetoothProvisioning.ServiceState.Starting:
+                return version + " The Bluetooth service is starting.";
+            case BluetoothProvisioning.ServiceState.Stopping:
+                return version + " The Bluetooth service is stopping.";
+            case BluetoothProvisioning.ServiceState.NotRunning:
+                return version + " The Bluetooth service is not running.";
+            default:
+                return version + " Setup could not verify the Bluetooth service status.";
+        }
+    }
+
+    internal bool NeedsRestart(Setup.Outcome outcome)
+    {
+        return outcome == Setup.Outcome.RestartRequired || controls.State == BluetoothProvisioning.ServiceState.RestartPending;
+    }
+
+    internal string CompletionDetails(Setup.Outcome outcome)
+    {
+        string message = "The desktop app" + VersionSuffix(desktopVersion) + " is installed." + Environment.NewLine + Environment.NewLine;
+        if (outcome == Setup.Outcome.ApprovalCanceled) message += "The Windows administrator prompt was canceled. ";
+        if (outcome == Setup.Outcome.ControlsFailed) message += "AirPods controls setup failed. ";
+        message += DescribeControls();
+
+        if (NeedsRestart(outcome)) return message + " Restart Windows, then open Parity.";
+        if (WPodsPresent) return message + " WPods manages Bluetooth on this PC.";
+        if (outcome == Setup.Outcome.ApprovalCanceled)
+            return message + " Run Setup again and approve the administrator prompt to set up AirPods controls.";
+        if (outcome == Setup.Outcome.ControlsFailed || (outcome == Setup.Outcome.ControlsInstalled && controls.Registered != true))
+            return message + " Run Setup again to retry AirPods controls.";
+        if (outcome == Setup.Outcome.DesktopOnly && controls.Registered == false && wPodsPresent == false)
+            return message + " Open Parity to pair through Windows. You can add AirPods controls later by running Setup again.";
+        if (outcome == Setup.Outcome.DesktopOnly && controls.Version != null && targetVersion != null && controls.Version < targetVersion)
+            return message + " To update AirPods controls to" + VersionSuffix(targetVersion) + ", run Setup again and select AirPods controls.";
+        if (controls.State == BluetoothProvisioning.ServiceState.NotRunning)
+            return message + " Run Setup again to repair AirPods controls.";
+        return message;
+    }
+}
+
 internal sealed class SetupWindow : Form
 {
     private readonly Label heading = new Label();
     private readonly Label status = new Label();
-    private readonly Button next = new Button();
-    private readonly RadioButton desktop = new RadioButton();
-    private readonly RadioButton bluetooth = new RadioButton();
+    private readonly Button next;
+    private readonly SetupOption desktop;
+    private readonly SetupOption bluetooth;
     private readonly ProgressBar progress = new ProgressBar();
-    private readonly Label desktopInfo = new Label();
-    private readonly Label info = new Label();
+    private readonly Label currentInstallations = new Label();
+    private readonly Label adapter = new Label();
+    private readonly Label dependencies = new Label();
     private readonly LinkLabel settings = new LinkLabel();
+    private readonly TableLayoutPanel layout = new TableLayoutPanel();
+    private readonly Func<SetupChoices> detect;
+    private readonly float scale;
+    private readonly int contentWidth;
     private bool busy;
     private bool installed;
     private bool needsRestart;
+    private bool showAdapter;
+    private bool showSettings;
+    private SetupChoices choices;
 
-    internal SetupWindow()
+    private int Px(int value) { return (int)Math.Round(value * scale, MidpointRounding.AwayFromZero); }
+
+    [System.Runtime.InteropServices.DllImport("dwmapi.dll")]
+    private static extern int DwmSetWindowAttribute(IntPtr window, int attribute, ref int value, int size);
+
+    internal SetupWindow() : this(SetupChoices.Detect, Setup.RequiredComponents()) { }
+
+    internal SetupWindow(Func<SetupChoices> readChoices, string prerequisites = "")
     {
-        Text="Parity Setup";
-        ClientSize=new Size(544,406);
-        MinimumSize=new Size(544,445);
-        StartPosition=FormStartPosition.CenterScreen;
-        MaximizeBox=false;
-        Font=new Font("Segoe UI",10);
-        Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        var layout=new TableLayoutPanel { Dock=DockStyle.Fill, Padding=new Padding(25), ColumnCount=1, RowCount=9 };
-        for (int row = 0; row < 6; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.Percent,100));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
-        heading.Text = File.Exists(Setup.DesktopExe) ? "Update Parity" : "Install Parity";
-        heading.Font = new Font(Font.FontFamily, 23, FontStyle.Bold);
-        heading.AutoSize = true;
-        heading.Margin = new Padding(0, 0, 0, 14);
-        desktop.Text = "Desktop only";
-        desktop.AutoSize = true;
+        detect = readChoices;
+        Text = "Parity Setup";
+        FormBorderStyle = FormBorderStyle.FixedSingle;
+        StartPosition = FormStartPosition.CenterScreen;
+        MaximizeBox = false;
+        AutoScaleMode = AutoScaleMode.None;
+        Font = new Font("Segoe UI", 10);
+        Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+        BackColor = SetupAppearance.Canvas;
+        ForeColor = SetupAppearance.Ink;
+        using (Graphics g = CreateGraphics()) scale = Math.Max(1, g.DpiX / 96f);
+        if (!SetupAppearance.Contrast)
+        {
+            int dark = 1;
+            DwmSetWindowAttribute(Handle, 20, ref dark, 4);
+        }
+        var screen = Screen.FromControl(this).WorkingArea.Size;
+        int w = Math.Min(Px(526), screen.Width - Px(24));
+        contentWidth = w - Px(52) - SystemInformation.VerticalScrollBarWidth;
+        desktop = new SetupOption(Px);
+        bluetooth = new SetupOption(Px);
+        next = new SetupAction(Px);
+        ClientSize = new Size(w, Math.Min(Px(508), screen.Height - Px(70)));
+        SuspendLayout();
+        layout.Dock = DockStyle.Fill;
+        layout.AutoScroll = false;
+        layout.Padding = new Padding(Px(26), Px(20), Px(26), Px(6));
+        layout.ColumnCount = 1;
+        layout.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100));
+        layout.RowCount = 8;
+        for (int row = 0; row < layout.RowCount; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        FormatText(heading, 5);
+        heading.Font = new Font("Segoe UI", 20, FontStyle.Bold);
+        heading.ForeColor = SetupAppearance.Ink;
+        FormatText(currentInstallations, 20);
+        desktop.Text = "Desktop app only";
+        desktop.Width = contentWidth;
+        desktop.Anchor = AnchorStyles.Left | AnchorStyles.Right;
         desktop.Checked = true;
-        desktop.Margin = new Padding(0, 0, 0, 5);
-        desktopInfo.AutoSize = true;
-        desktopInfo.MaximumSize = new Size(450, 0);
-        desktopInfo.Margin = new Padding(20, 0, 0, 15);
-        bluetooth.Text = "Desktop and AirPods controls";
-        bluetooth.AutoSize = true;
-        bluetooth.Margin = new Padding(0, 0, 0, 6);
+        desktop.TabIndex = 0;
+        desktop.Margin = new Padding(0, 0, 0, Px(9));
+        bluetooth.Text = "Desktop app and AirPods controls";
+        bluetooth.Width = contentWidth;
+        bluetooth.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+        bluetooth.TabIndex = 1;
+        bluetooth.Margin = new Padding(0, 0, 0, Px(13));
         bluetooth.CheckedChanged += delegate { RefreshInstallButton(); };
-        info.AutoSize = true;
-        info.MaximumSize = new Size(450, 0);
-        info.Margin = new Padding(20, 0, 0, 13);
-        settings.Text = "Open Installed apps";
-        settings.AutoSize = true;
-        settings.Margin = new Padding(0, 0, 0, 12);
+        FormatText(adapter, 4);
+        FormatText(settings, 4);
+        settings.LinkColor = settings.VisitedLinkColor = SetupAppearance.Contrast ? SystemColors.HotTrack : SetupAppearance.Accent;
+        settings.ActiveLinkColor = SetupAppearance.Ink;
+        settings.LinkBehavior = LinkBehavior.HoverUnderline;
+        settings.TabIndex = 2;
         settings.LinkClicked += delegate
         {
-            try { Process.Start("ms-settings:appsfeatures"); }
+            if (!choices.WPodsPresent) { RefreshBluetoothChoice(); return; }
+            try { Process.Start(new ProcessStartInfo("ms-settings:appsfeatures") { UseShellExecute = true }); }
             catch (Win32Exception)
             {
-                status.Text = "Open Settings, then Apps > Installed apps to manage WPods.";
+                SetStatus("Open Settings, then Apps > Installed apps to manage WPods.", true);
             }
         };
-        status.Dock=DockStyle.Fill;
-        status.Text="Parity installs for your Windows account.";
-        status.ForeColor=SystemColors.GrayText;
-        progress.Style=ProgressBarStyle.Marquee;
-        progress.Dock=DockStyle.Top;
-        progress.Height=6;
-        progress.Margin=new Padding(0,0,0,13);
-        progress.Visible=false;
-        next.AutoSize=true;
-        next.MinimumSize=new Size(112,34);
-        next.Anchor=AnchorStyles.Right;
-        next.Click+=Begin;
+        FormatText(status, 5);
+        status.Visible = false;
+        FormatText(dependencies, 6);
+        dependencies.Text = prerequisites;
+        dependencies.Visible = prerequisites.Length > 0;
         layout.Controls.Add(heading);
+        layout.Controls.Add(currentInstallations);
         layout.Controls.Add(desktop);
-        layout.Controls.Add(desktopInfo);
         layout.Controls.Add(bluetooth);
-        layout.Controls.Add(info);
+        layout.Controls.Add(adapter);
         layout.Controls.Add(settings);
+        layout.Controls.Add(dependencies);
         layout.Controls.Add(status);
-        layout.Controls.Add(progress);
-        layout.Controls.Add(next);
+        var footer = new Panel { Dock = DockStyle.Bottom, Height = Px(79), Padding = new Padding(Px(26), Px(10), Px(26), Px(26)) };
+        progress.Style = ProgressBarStyle.Marquee;
+        progress.Dock = DockStyle.Top;
+        progress.Height = Px(4);
+        progress.Visible = false;
+        next.Dock = DockStyle.Fill;
+        next.Font = new Font("Segoe UI Semibold", 10);
+        next.TabIndex = 0;
+        next.Click += Begin;
+        footer.Controls.Add(next);
         Controls.Add(layout);
-        AcceptButton=next;
+        Controls.Add(progress);
+        Controls.Add(footer);
+        layout.TabIndex = 0;
+        footer.TabIndex = 1;
+        AcceptButton = next;
         RefreshBluetoothChoice();
         Activated += delegate { RefreshBluetoothChoice(); };
-        FormClosing+=delegate(object sender,FormClosingEventArgs args) { if (busy) args.Cancel=true; };
+        FormClosing += delegate(object sender, FormClosingEventArgs args) { if (busy) args.Cancel = true; };
+        ResumeLayout(true);
+    }
+
+    private void FormatText(Label label, int gap)
+    {
+        label.AutoSize = true;
+        label.MaximumSize = new Size(contentWidth, 0);
+        label.Margin = new Padding(0, 0, 0, Px(gap));
+        label.UseMnemonic = false;
+        label.ForeColor = SetupAppearance.Secondary;
+    }
+
+    private void SetStatus(string message, bool problem)
+    {
+        status.Text = message;
+        status.ForeColor = problem ? SetupAppearance.Note : SetupAppearance.Ink;
+        status.Visible = message.Length != 0;
+        FitContent();
+        if (status.Visible && !installed) layout.ScrollControlIntoView(status);
+    }
+
+    private void FitContent()
+    {
+        // Measure children at the actual wrap width. TableLayoutPanel's preferred
+        // height also counts its unused scrolling space when AutoScroll is on.
+        int height = layout.Padding.Vertical + Px(89) + (busy && !installed ? Px(4) : 0);
+        foreach (Control item in layout.Controls)
+        {
+            if (installed && item != heading && item != status) continue;
+            if ((item == adapter && !showAdapter) || (item == settings && !showSettings) ||
+                (item == dependencies && dependencies.Text.Length == 0) ||
+                (item == status && status.Text.Length == 0)) continue;
+            height += (item.AutoSize ? item.GetPreferredSize(new Size(contentWidth, 0)).Height : item.Height)
+                + item.Margin.Vertical;
+        }
+        // Reserve the same screen position for the action during normal setup.
+        if (busy && !installed) height = Math.Max(height, ClientSize.Height);
+        int limit = Screen.FromControl(this).WorkingArea.Height - Px(60);
+        int desired = Math.Max(Px(245), height);
+        layout.AutoScroll = desired > limit;
+        if (Visible && Top + desired + Height - ClientSize.Height > Screen.FromControl(this).WorkingArea.Bottom)
+            Top = Math.Max(Screen.FromControl(this).WorkingArea.Top, Screen.FromControl(this).WorkingArea.Bottom - desired - Px(40));
+        ClientSize = new Size(ClientSize.Width, Math.Min(limit, desired));
     }
 
     private void RefreshBluetoothChoice()
     {
         if (busy || installed) return;
-        bool hasWPods = BluetoothProvisioning.WPodsPresent;
-        bool controlsInstalled = BluetoothProvisioning.Installed;
-        desktopInfo.Text = controlsInstalled ? "Update the desktop app and keep your installed AirPods controls." :
-            "Keep Windows Bluetooth in charge of pairing and playback.";
-        desktop.AccessibleDescription = desktopInfo.Text;
-        bluetooth.Enabled = !hasWPods;
-        if (hasWPods) desktop.Checked = true;
-        settings.Visible = hasWPods;
-        info.Text = hasWPods
-            ? "WPods currently manages Bluetooth. Remove it in Installed apps before choosing Parity’s AirPods controls."
-            : "Get battery readings, listening modes, and settings your AirPods support. Adds a Bluetooth service and a signed USB/IP driver. Requires administrator approval and may require a restart.";
-        bluetooth.AccessibleDescription = info.Text;
+        string previous = adapter.Text;
+        choices = detect();
+        bool changed = bluetooth.Checked && (!choices.CanChooseControls ||
+            previous != (choices.Adapter == null ? "" : choices.Adapter.Detail));
+        layout.SuspendLayout();
+        heading.Text = choices.Heading;
+        currentInstallations.Text = choices.Introduction;
+        desktop.Describe(choices.DesktopDescription);
+        bluetooth.Enabled = choices.CanChooseControls;
+        if (changed || !choices.CanChooseControls) desktop.Checked = true;
+        adapter.Visible = showAdapter = choices.Adapter != null;
+        adapter.Text = choices.Adapter == null ? "" : choices.Adapter.Detail;
+        bool caution = choices.Adapter != null && choices.Adapter.State == AdapterCheck.Result.Caution;
+        adapter.ForeColor = caution ? SetupAppearance.Note : SetupAppearance.Secondary;
+        settings.Text = choices.WPodsPresent ? "Open Installed apps" : "Check again";
+        settings.Visible = showSettings = !choices.CanChooseControls || (choices.Adapter != null && choices.Adapter.State != AdapterCheck.Result.Present);
+        bluetooth.Describe(choices.ControlsDescription);
+        bluetooth.AccessibleDescription = (choices.ControlsDescription + " " + adapter.Text).Trim();
+        if (changed) SetStatus("Bluetooth changed. Review your choice before continuing.", true);
         RefreshInstallButton();
+        layout.ResumeLayout(true);
+        FitContent();
     }
 
     private void RefreshInstallButton()
     {
-        if (!busy && !installed)
-            next.Text = bluetooth.Checked ? "Install with AirPods controls" : "Install desktop only";
+        if (!busy && !installed && choices != null)
+            next.Text = choices.ActionLabel(bluetooth.Checked);
     }
 
     private void ShowCompletion(Setup.Outcome outcome)
     {
+        choices = detect();
         installed = true;
-        needsRestart = outcome == Setup.Outcome.RestartRequired;
-        desktop.Visible = desktopInfo.Visible = bluetooth.Visible = info.Visible = settings.Visible = false;
-        heading.Text = needsRestart ? "Restart to finish setup" :
-            outcome == Setup.Outcome.Ready ? "Parity is ready" : "Parity desktop is ready";
-        switch (outcome)
-        {
-            case Setup.Outcome.RestartRequired:
-                status.Text = "The desktop app is installed. Restart Windows, then open Parity to finish connecting your AirPods.";
-                break;
-            case Setup.Outcome.ApprovalCanceled:
-                status.Text = "You can pair and play through Windows now. Run Setup again and approve the prompt to add AirPods controls.";
-                break;
-            case Setup.Outcome.ControlsFailed:
-                status.Text = "The desktop app is installed. Check Windows Bluetooth or run Setup again to retry AirPods controls.";
-                break;
-            case Setup.Outcome.DesktopOnly:
-                status.Text = "Open Parity to pair in Windows. You can add AirPods controls later by running Setup again.";
-                break;
-            default:
-                status.Text = "Open Parity to pair your AirPods or connect a pair you already use with this PC.";
-                break;
-        }
+        needsRestart = choices.NeedsRestart(outcome);
+        currentInstallations.Visible = false;
+        desktop.Visible = bluetooth.Visible = adapter.Visible = settings.Visible = dependencies.Visible = false;
+        heading.Text = needsRestart ? "Restart to finish Bluetooth setup" : "Parity desktop is ready";
+        SetStatus(choices.CompletionDetails(outcome), outcome == Setup.Outcome.ControlsFailed);
         next.Text = needsRestart ? "Close" : "Open Parity";
+        layout.AutoScrollPosition = Point.Empty;
+        FitContent();
     }
 
     private async void Begin(object sender,EventArgs args)
@@ -456,32 +730,43 @@ internal sealed class SetupWindow : Form
         {
             if (needsRestart) { Close(); return; }
             try { Process.Start(Setup.DesktopExe); Close(); }
-            catch (Win32Exception error) { status.Text=error.Message; }
+            catch (Win32Exception error) { SetStatus(error.Message, true); }
             return;
         }
 
+        bool requested = bluetooth.Checked;
+        string previousAdapter = adapter.Text;
         RefreshBluetoothChoice();
+        if (requested && (!bluetooth.Enabled || previousAdapter != adapter.Text))
+        {
+            desktop.Checked = true;
+            SetStatus("Bluetooth changed. Review your choice before continuing.", true);
+            return;
+        }
         busy=true;
         next.Enabled=false;
         bool addControls = bluetooth.Checked && bluetooth.Enabled;
         desktop.Enabled=false;
         bluetooth.Enabled=false;
         progress.Visible=true;
-        status.ForeColor=SystemColors.ControlText;
+        settings.Enabled = false;
+        SetStatus("Checking the required Windows components…", false);
+        next.Text = "Installing…";
         try
         {
-            var reporter=new Progress<string>(message=> { if (!installed) status.Text=message; });
+            var reporter=new Progress<string>(message=> { if (busy && !installed) SetStatus(message, false); });
             ShowCompletion(await Task.Run(()=>Setup.Install(addControls, reporter)));
         }
         catch (Exception error)
         {
-            status.Text=error.Message;
+            SetStatus(error.Message, true);
         }
         finally
         {
             busy=false;
             progress.Visible=false;
             desktop.Enabled=true;
+            settings.Enabled = true;
             next.Enabled=true;
             if (installed) next.Focus();
             RefreshBluetoothChoice();

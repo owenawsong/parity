@@ -24,13 +24,16 @@ internal sealed partial class TrayApp
     private CancellationTokenSource? _headAction;
     private Task _motionStop = Task.CompletedTask;
 
-    private sealed class HeadMotionTest(AapSession session, bool playback, int spatialRequest, bool pro3)
+    private int _practiceSequence;
+    private int NextPracticeId() => _practiceSequence = _practiceSequence == int.MaxValue ? 1 : _practiceSequence + 1;
+
+    private sealed class HeadMotionTest(AapSession session, bool playback, int spatialRequest, bool reversePracticePitch)
     {
         internal readonly AapSession Session = session;
         internal readonly long Started = Environment.TickCount64;
-        // Pro 3's gesture axes use the opposite vertical sign. Keep the wire
-        // and UI contract chin-up positive, and leave spatial rendering alone.
-        internal readonly HeadMotion Motion = new(spatialRequest > 0, invertPracticePitch: pro3);
+        internal readonly HeadMotion Motion = new(spatialRequest > 0, reversePracticePitch);
+        internal int PracticeId;
+        internal string? Alignment;
         internal readonly int SpatialRequest = spatialRequest;
         internal readonly bool Playback = playback;
         internal long PracticeStarted;
@@ -141,10 +144,12 @@ internal sealed partial class TrayApp
         }
 
         bool pro3 = Models.FromModelNumber(session.State.ModelNumber)?.Name == "AirPods Pro 3";
-        var test = new HeadMotionTest(session, playback, spatialRequest, pro3)
+        var test = new HeadMotionTest(session, playback, spatialRequest,
+            spatialRequest == 0 && _settings.Get(address).ReversePracticePitch)
         {
             AlternateFirst = HeadMotion.UseAlternateFirst(session.VerifiedMotionService, pro3),
             PracticeStarted = !playback && spatialRequest == 0 ? Environment.TickCount64 : 0,
+            PracticeId = !playback && spatialRequest == 0 ? NextPracticeId() : 0,
         };
         if (spatialRequest == 0) test.Motion.SetGestureSensitivity(_prefs.GestureSensitivity);
 #if PAIRSIDE_LIVE
@@ -193,8 +198,13 @@ internal sealed partial class TrayApp
         long lastSample;
         long firstSample;
         bool calibrated;
+        bool? learned = null;
+        string? alignment;
         lock (test.Motion)
         {
+            if (test.Practicing && Environment.TickCount64 - test.Motion.LastSample <= 400)
+                learned = test.Motion.TakePracticeAlignment();
+            alignment = test.Motion.Alignment;
             spatialYaw = test.Motion.SpatialYaw;
             spatialPitch = test.Motion.SpatialPitch;
             spatialRoll = test.Motion.SpatialRoll;
@@ -209,6 +219,22 @@ internal sealed partial class TrayApp
             if (test.Motion.ReportService is byte observedService)
                 test.Session.VerifiedMotionService = observedService;
         }
+        if (learned is bool reverse)
+        {
+            ulong address = test.Session.Address;
+            try { _settings.Set(address, _settings.Get(address) with { ReversePracticePitch = reverse }); }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log.Warn("settings", $"Unable to save gesture alignment: {e.Message}");
+                lock (test.Motion)
+                {
+                    test.Motion.PracticeSaveFailed();
+                    alignment = test.Motion.Alignment;
+                }
+            }
+        }
+        bool alignmentChanged = test.Alignment != alignment;
+        test.Alignment = alignment;
         bool newGesture = count > test.Count;
         bool moved = pitch != test.Pitch || yaw != test.Yaw;
         (test.Count, test.Pitch, test.Yaw, test.Gesture) = (count, pitch, yaw, gesture);
@@ -234,14 +260,14 @@ internal sealed partial class TrayApp
             StopHeadMotion("signalLost");
             return;
         }
-        if (!test.Playback && test.SpatialRequest == 0 && elapsed >= 30_000)
+        if (!test.Playback && test.SpatialRequest == 0 && Environment.TickCount64 - test.PracticeStarted >= 30_000)
         {
             StopHeadMotion("finished");
             return;
         }
         string status = samples == 0 ? "waiting" : calibrated ? "ready" : "calibrating";
         bool changedStatus = status != test.Status;
-        if (!changedStatus && samples == test.Samples) return;
+        if (!changedStatus && !alignmentChanged && samples == test.Samples) return;
         (test.Status, test.Samples) = (status, samples);
         if (test.Playback && !test.Practicing && !changedStatus && !newGesture) return;
         if (test.SpatialRequest > 0)
@@ -258,14 +284,31 @@ internal sealed partial class TrayApp
             PostSpatialPose(test.Session.Address, test.SpatialRequest, status, spatialYaw, spatialPitch, spatialRoll);
             return;
         }
-        if (!changedStatus && !newGesture && !moved) return;
+        if (!changedStatus && !newGesture && !moved && !alignmentChanged) return;
         PostHeadMotion(test.Session.Address, status, samples, gesture, test.Playback, count, pitch, yaw,
             test.MediaResult, test.Practicing);
+    }
+
+    private void AlignHeadMotion(ulong address, int request, bool start)
+    {
+        if (_headMotionTest is not { Practicing: true, SpatialRequest: 0 } test ||
+            test.Session != _connections.Session || test.Session.Address != address ||
+            !MainLive || request <= 0 || request != test.PracticeId) return;
+        long now = Environment.TickCount64;
+        lock (test.Motion)
+        {
+            if (start && (!test.Motion.Calibrated || now - test.Motion.LastSample > 400)) return;
+            test.Motion.AlignPractice(start, now);
+        }
+        if (start) test.PracticeStarted = now;
+        OnHeadMotionTick(null, EventArgs.Empty);
     }
 
     private void SetShortcutPractice(HeadMotionTest test, bool enabled)
     {
         test.PracticeStarted = enabled ? Environment.TickCount64 : 0;
+        test.PracticeId = enabled ? NextPracticeId() : 0;
+        test.Alignment = null;
         _headAction?.Cancel();
         lock (test.Motion) test.Motion.ResetGesture();
         (test.Count, test.Gesture, test.MediaResult) = (0, null, null);
@@ -416,6 +459,7 @@ internal sealed partial class TrayApp
             if (player is null || revision != DefaultOutputWatcher.MediaRevision || !CanUsePlaybackGesture(session)) return "noPlayback";
             var info = player.GetPlaybackInfo();
             if (info is null) return "noPlayback";
+            _earPause.Media.ManualAction();
             switch (binding)
             {
                 case "next":
@@ -479,6 +523,11 @@ internal sealed partial class TrayApp
         w.WriteString("gesture", gesture);
         w.WriteBoolean("playback", playback);
         w.WriteBoolean("practicing", practicing);
+        if (practicing && _headMotionTest is { Practicing: true } test && test.Session.Address == address)
+        {
+            w.WriteNumber("practiceId", test.PracticeId);
+            if (test.Alignment is not null && test.Alignment != "complete") w.WriteString("alignment", test.Alignment);
+        }
         w.WriteString("mediaResult", mediaResult);
         w.WriteNumber("count", count);
         w.WriteNumber("pitch", pitch);

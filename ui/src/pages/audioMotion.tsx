@@ -36,6 +36,16 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   let baseline: OnboardEq | null = null;
   let reportBeforeEdit: OnboardEq | null = null;
   let comparison: { active: Slot; alternate: OnboardEq } | null = null;
+  let pointer: number | null = null;
+  let drag: {
+    before: OnboardEq;
+    comparing: boolean;
+    previewed: boolean;
+    hasEdit: boolean;
+    pending: number | null;
+    result: EqResult['status'] | null;
+    reportBeforeEdit: OnboardEq | null;
+  } | null = null;
   let eqGroup!: HTMLElement;
   let routeName!: HTMLElement;
   let routeGroup!: HTMLElement;
@@ -49,7 +59,7 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   let reset!: HTMLButtonElement;
 
   let compareTools!: HTMLDivElement;
-  let lastEqMode: boolean | undefined;
+  let hint!: HTMLParagraphElement;
   const svgNS = 'http://www.w3.org/2000/svg';
   const curve = document.createElementNS(svgNS, 'svg');
   curve.setAttribute('viewBox', '0 0 300 100');
@@ -78,6 +88,7 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   const commit = () => {
     clearTimers();
     if (!hasEdit || !device || !draft || !canSend()) return;
+    drag = null;
     hasEdit = false;
     pending = request;
     post({ type: 'setOnboardEq', id: device, connectionId, request, value: { ...draft } });
@@ -89,13 +100,14 @@ export const createAudioMotion = (ctx: Ctx): Page => {
     pending = null;
     request++;
     result = null;
-    store.eqResult = null;
-    clearTimeout(commitTimer);
-    commitTimer = 0;
-    if (livePreview && !previewTimer) {
+    // Keep painting immediately, but preview only when the user pauses on
+    // a value. A continuous drag should never stream curves to the earbuds.
+    clearTimers();
+    if (livePreview) {
       previewTimer = window.setTimeout(() => {
         previewTimer = 0;
         if (store.windowVisible && hasEdit && device && draft && canSend()) {
+          if (drag) drag.previewed = true;
           post({ type: 'previewOnboardEq', id: device, connectionId, request, value: { ...draft } });
         }
       }, PREVIEW_INTERVAL_MS);
@@ -104,8 +116,29 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   };
   const settleEdit = () => {
     if (!hasEdit) return;
-    clearTimeout(commitTimer);
+    clearTimers();
     commitTimer = window.setTimeout(commit, COMMIT_SETTLE_MS);
+  };
+  const endDrag = (event: PointerEvent) => {
+    if (event.pointerId !== pointer) return;
+    pointer = null;
+    const start = drag;
+    drag = null;
+    if (!start || !hasEdit || !canSend()) return;
+    if (event.type === 'pointercancel') {
+      clearTimers();
+      draft = start.before;
+      if (!start.comparing) comparison = null;
+      // Only a preview that reached the host needs a compensating write.
+      if (start.previewed) {
+        edit(false);
+        commit();
+        return;
+      }
+      ({ hasEdit, pending, result, reportBeforeEdit } = start);
+      ctx.update('equalizer');
+    }
+    settleEdit();
   };
   const mode = createSegmented<'recommended' | 'custom'>({
     name: 'onboardEqMode',
@@ -148,6 +181,8 @@ export const createAudioMotion = (ctx: Ctx): Page => {
     let reading!: HTMLOutputElement;
     let dot!: HTMLSpanElement;
     let label!: HTMLLabelElement;
+    let lower!: HTMLButtonElement;
+    let raise!: HTMLButtonElement;
     let painted: number | undefined;
     const paint = (value: number) => {
       if (value === painted) return;
@@ -158,79 +193,122 @@ export const createAudioMotion = (ctx: Ctx): Page => {
       setAttr(input, 'aria-valuetext', label);
       setText(reading, label);
     };
+    const change = (value: number, step = false) => {
+      if (!draft?.enabled || comparison?.active === 'a' || draft[band] === value || !canSend()) return;
+      beginBandEdit();
+      draft[band] = value;
+      paint(value);
+      edit(!step);
+      if (step) settleEdit();
+    };
+    const nudge = (amount: number) => {
+      if (draft && pointer === null) change(Math.max(0, Math.min(100, draft[band] + amount)), true);
+    };
     const row = (
       <div class="wp-sound-band">
         <div class="wp-sound-fader">
           <span class="wp-eq-marker-track" aria-hidden="true"><span class="wp-eq-marker" ref={dot} /></span>
           <input id={`eq-${band}`} aria-labelledby={`eq-${band}-label`} aria-orientation="vertical"
             class="wp-sound-fader__input" type="range" min="0" max="100" step="1" ref={input}
+            onpointerdown={event => {
+              if (!event.isPrimary || event.button !== 0 || !draft?.enabled || !canSend()) return;
+              clearTimers();
+              pointer = event.pointerId;
+              drag = { before: { ...draft }, comparing: !!comparison, previewed: false,
+                hasEdit, pending, result, reportBeforeEdit };
+            }}
             oninput={() => {
-              const value = Number(input.value);
-              if (!draft || comparison?.active === 'a' || draft[band] === value) return;
-              beginBandEdit();
-              draft[band] = value;
-              paint(value);
-              edit(true);
+              // A reconnect can replace the curve under a held pointer.
+              // Ignore the rest of that drag until release on the old control.
+              if (pointer !== null && !drag) {
+                input.valueAsNumber = draft?.enabled ? draft[band] : 50;
+                return;
+              }
+              change(input.valueAsNumber);
             }}
             onchange={settleEdit}
-            onpointercancel={settleEdit}
+            onpointerup={endDrag}
+            onpointercancel={endDrag}
+            onkeydown={() => { if (!drag) pointer = null; }}
             onblur={settleEdit} />
         </div>
         <div class="wp-sound-band__caption">
           <label ref={label} id={`eq-${band}-label`} l:text={`audioMotion.${band}`} />
-          <output class="wp-sound-band__value" aria-hidden="true" ref={reading} />
+          <div class="wp-sound-steps">
+            <button type="button" ref={lower} onclick={() => nudge(-1)}><Icon name="minimize" /></button>
+            <output class="wp-sound-band__value" id={`eq-${band}-value`} ref={reading} aria-live="off" />
+            <button type="button" ref={raise} onclick={() => nudge(1)}><Icon name="plus" /></button>
+          </div>
         </div>
       </div>
     ) as HTMLDivElement;
     label.htmlFor = input.id;
-    return { row, input, paint, band };
+    lower.setAttribute('aria-describedby', reading.id);
+    raise.setAttribute('aria-describedby', reading.id);
+    return { row, input, paint, band, lower, raise };
   });
 
-  const level = createHeadphoneLevel();
+  let levelSummary!: HTMLElement;
+  let levelBody!: HTMLDivElement;
+  let level: ReturnType<typeof createHeadphoneLevel> | undefined;
+  let audition: ReturnType<typeof createSpatialPlayer> | undefined;
+  // Build the meters and audition controls on first use. A summary click
+  // runs before the native disclosure animates, including keyboard clicks.
+  // The toggle handlers also cover navigation from search.
+  const mountLevel = () => {
+    if (!level) {
+      level = createHeadphoneLevel(() => levelSummary.focus({ preventScroll: true }));
+      levelBody.append(level.el);
+    }
+    return level;
+  };
+  const mountAudition = () => {
+    if (!audition) {
+      audition = createSpatialPlayer();
+      soundCheck.append(audition.el);
+    }
+    return audition;
+  };
   const playback = createPlaybackBehavior(ctx);
   let behaviorPanel!: HTMLDetailsElement;
   let levelPanel!: HTMLDetailsElement;
-  let levelSummary!: HTMLElement;
-  let levelScrollTimer = 0;
-  const audition = createSpatialPlayer();
+  let toolScrollTimer = 0;
   let spatialPanel!: HTMLDetailsElement;
   let soundCheck!: HTMLDetailsElement;
   let pageActive = false;
   let spatialActive = false;
   const soundCheckDisclosure = (
     <details class="wp-room__tools wp-tool-details wp-local-spatial" ref={soundCheck} ontoggle={() => {
-      if (soundCheck.open && spatialActive) audition.render();
-      else audition.leave();
+      if (soundCheck.open && spatialActive) mountAudition().render();
+      else audition?.leave();
     }}>
-      <summary>
+      <summary onclick={() => { if (!soundCheck.open) mountAudition(); }}>
         <Icon name="preview-wave" />
         <span l:text="room.audition" />
         <Icon name="chevron-down" />
       </summary>
-      {audition.el}
     </details>
   ) as HTMLDetailsElement;
   const spatial = createSpotifySpatial(soundCheckDisclosure);
-  const revealLevels = () => {
-    window.clearTimeout(levelScrollTimer);
-    const device = current();
-    if (levelPanel.open || !device || live(device)?.ready !== true) return;
+  const revealTool = (panel: HTMLDetailsElement) => {
+    window.clearTimeout(toolScrollTimer);
+    if (panel.open) return;
     const reduced = store.reduceMotion || matchMedia('(prefers-reduced-motion: reduce)').matches;
-    levelScrollTimer = window.setTimeout(() => {
-      if (!pageActive || !levelPanel.open || levelSummary.getBoundingClientRect().bottom < window.innerHeight - 180) return;
-      levelSummary.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
+    toolScrollTimer = window.setTimeout(() => {
+      if (!pageActive || panel.hidden || !panel.open || panel.getBoundingClientRect().top < window.innerHeight - 240) return;
+      panel.scrollIntoView({ block: 'start', behavior: reduced ? 'instant' : 'smooth' });
     }, reduced ? 0 : 210);
   };
-  const syncSpatial = () => {
+  const syncSpatial = (entering = false) => {
     const observing = pageActive && spatialPanel.open;
     if (observing === spatialActive) return;
     spatialActive = observing;
     if (observing) {
       spatial.enter();
-      if (soundCheck.open) audition.render();
+      if (!entering) renderSpatial();
     } else {
       spatial.leave();
-      audition.leave();
+      audition?.leave();
     }
   };
   const el = (
@@ -252,28 +330,31 @@ export const createAudioMotion = (ctx: Ctx): Page => {
           }} />
         </div>
       </section>
-      <section class="wp-group wp-eq-section" ref={eqGroup} id="sound-equalizer" tabindex="-1">
+      <section class="wp-group wp-eq-section" ref={eqGroup} id="sound-equalizer" tabindex="-1" aria-labelledby="sound-eq-title">
         <div class="wp-list wp-eq-card">
           <header class="wp-sound-eq-head">
-            <h2 l:text={isPairside ? 'pcEq.onDevice' : 'audioMotion.eq'} />
+            <div class="wp-sound-eq-name">
+              <h2 id="sound-eq-title"><Icon name="sound" /><span l:text={isPairside ? 'pcEq.onDevice' : 'audioMotion.eq'} /></h2>
+              <p class="wp-row__desc" role="status" ref={eqStatus} />
+            </div>
             <div class="wp-eq-card__mode" ref={eqModeRow}>{mode.el}</div>
           </header>
-          <div class="wp-eq-card__bands" ref={bands} onpointerdown={() => bands.classList.remove('is-switching')} onkeydown={() => bands.classList.remove('is-switching')}>
+          <div class="wp-eq-card__bands" ref={bands}>
             <div class="wp-sound-scale" aria-hidden="true"><span>+50</span><span>0</span><span>−50</span></div>
             <div class="wp-eq-plot" ref={plot} />
           </div>
-          <div class="wp-eq-compare-tools" ref={compareTools} hidden>
-            <span l:text="audioMotion.compare" />
-            {slots.el}
-            <button type="button" class="wp-link" l:text="audioMotion.finishCompare" onclick={() => {
-              commit();
-              comparison = null;
-              ctx.update('equalizer');
-              requestAnimationFrame(() => controls[0].input.focus({ preventScroll: true }));
-            }} />
-          </div>
           <div class="wp-eq-card__footer">
-            <p class="wp-row__desc" role="status" ref={eqStatus} />
+            <p class="wp-row__desc" ref={hint} />
+            <div class="wp-eq-compare-tools" ref={compareTools} hidden>
+              <span class="wp-eq-compare-label" l:text="audioMotion.compare" />
+              {slots.el}
+              <button type="button" class="wp-link" l:text="audioMotion.finishCompare" onclick={() => {
+                commit();
+                comparison = null;
+                ctx.update('equalizer');
+                requestAnimationFrame(() => controls[0].input.focus({ preventScroll: true }));
+              }} />
+            </div>
             <button type="button" class="wp-link" ref={connectionLink}
               l:text="soundWorkspace.viewConnection" onclick={() => ctx.go('home')} />
             <button type="button" class="wp-btn wp-btn--subtle" l:text="audioMotion.reset" ref={reset} onclick={() => {
@@ -291,7 +372,7 @@ export const createAudioMotion = (ctx: Ctx): Page => {
           </div>
         </div>
       </section>
-      <details class="wp-room wp-spatial-room wp-tool-details" ref={spatialPanel} ontoggle={syncSpatial}>
+      <details class="wp-room wp-spatial-room wp-tool-details" ref={spatialPanel} ontoggle={() => syncSpatial()}>
         <summary class="wp-room__title">
           <Icon name="spatial-room" />
           <span l:text="nav.spatialAudio" />
@@ -301,28 +382,32 @@ export const createAudioMotion = (ctx: Ctx): Page => {
         {spatial.el}
       </details>
       <section class="wp-group" aria-labelledby="sound-measurements">
-        <h2 class="wp-group__title" id="sound-measurements" l:text="hearing.measurements" />
-        <div class="wp-list wp-sound-tools wp-hairline-group">
+        <h2 class="wp-sr" id="sound-measurements" l:text="hearing.measurements" />
+        <div class="wp-list wp-sound-tools">
           <details class="wp-tool-details" ref={behaviorPanel}>
-            <summary>
+            <summary onclick={() => revealTool(behaviorPanel)}>
               <Icon name="adjustments" />
               <span class="wp-row__text">
                 <span class="wp-row__title" l:text="soundWorkspace.autoPlayback" />
-                <span class="wp-row__desc" l:text="soundWorkspace.playbackDesc" />
+                {playback.summary}
               </span>
               <Icon name="chevron-down" />
             </summary>
             {playback.el}
           </details>
-          <details class="wp-tool-details" ref={levelPanel} ontoggle={() => level.setExpanded(pageActive && levelPanel.open)}>
-            <summary ref={levelSummary} onclick={revealLevels}>
+          <details class="wp-tool-details" ref={levelPanel} ontoggle={() => {
+            if (pageActive && levelPanel.open) mountLevel().setExpanded(true);
+            else level?.setExpanded(false);
+          }}>
+            <summary ref={levelSummary} onclick={() => { if (!levelPanel.open) mountLevel(); revealTool(levelPanel); }}>
               <Icon name="sound" />
               <span class="wp-row__text">
                 <span class="wp-row__title" l:text="hearing.levelTitle" />
+                <span class="wp-row__desc" l:text="hearing.levelNav" />
               </span>
               <Icon name="chevron-down" />
             </summary>
-            <div class="wp-tool-details__body wp-playback-levels">{level.el}</div>
+            <div class="wp-tool-details__body wp-playback-levels" ref={levelBody} />
           </details>
         </div>
       </section>
@@ -345,16 +430,15 @@ export const createAudioMotion = (ctx: Ctx): Page => {
   };
 
   const renderSpatial = () => {
-    if (!spatialActive) return;
     spatial.render();
-    if (soundCheck.open) audition.render();
+    if (spatialActive && soundCheck.open) mountAudition().render();
   };
 
   const render = () => {
     renderOutput();
     renderSpatial();
     playback.render();
-    level.render();
+    level?.render();
     const d = current();
     setHidden(behaviorPanel, !d || !(['conversationAwareness', 'sleepDetection', 'personalizedVolume'] as const)
       .some(feature => capsOf(d).has(feature)));
@@ -379,6 +463,7 @@ export const createAudioMotion = (ctx: Ctx): Page => {
       draft = null;
       reportBeforeEdit = null;
       comparison = null;
+      drag = null;
     }
     if (!d) {
       setHidden(eqGroup, true);
@@ -402,30 +487,38 @@ export const createAudioMotion = (ctx: Ctx): Page => {
     mode.set(draft ? draft.enabled ? 'custom' : 'recommended' : null);
     mode.lock(!ready || !draft);
     if (!ready || !draft?.enabled) comparison = null;
-    const currentMode = ready ? draft?.enabled : undefined;
-    if (lastEqMode !== currentMode) {
-      bands.classList.toggle('is-switching', lastEqMode !== undefined && currentMode !== undefined);
-      lastEqMode = currentMode;
-    }
+    setHidden(hint, !ready || !draft || !!comparison);
+    setText(hint, t(draft?.enabled ? 'soundWorkspace.eqHint' : 'soundWorkspace.eqAutomatic'));
     setHidden(bands, !ready || !draft);
-    bands.classList.toggle('is-reference', !draft?.enabled);
+    setAttr(bands, 'data-recommended', draft && !draft.enabled ? 'true' : null);
+    setAttr(bands, 'title', draft && !draft.enabled ? t('audioMotion.recommendedHelp') : null);
     setHidden(compareTools, !ready || !draft?.enabled || !comparison);
+    setAttr(compareTools, 'title', t('soundWorkspace.eqCompare'));
     slots.set(comparison?.active ?? 'b');
     slots.lockItem('a', !comparison || equal(comparison.alternate, draft) && comparison.active === 'b', null);
-    setHidden(reset, !ready || !draft);
-    reset.classList.toggle('is-reserved', !draft?.enabled);
+    setHidden(reset, !ready || !draft?.enabled);
     setDisabled(reset, comparison?.active === 'a' || !draft || BANDS.every(band => draft?.[band] === 50));
     if (draft) {
-      const path = eqPath(draft.enabled ? draft : { enabled: false, low: 50, mid: 50, high: 50 });
+      const path = eqPath(draft.enabled ? draft : {enabled:false, low:50, mid:50, high:50});
       setAttr(line, 'd', path);
       setAttr(difference, 'd', `${path} V 50 H 0 Z`);
     }
     setAttr(reference, 'd', comparison && !equal(comparison.alternate, draft) ? eqPath(comparison.alternate) : null);
-    for (const { input, band, paint } of controls) {
-      setDisabled(input, !ready || !draft?.enabled || comparison?.active === 'a');
+    for (const { input, band, paint, lower, raise } of controls) {
+      const locked = !ready || !draft?.enabled || comparison?.active === 'a';
+      setDisabled(input, locked);
       const value = draft?.enabled ? draft[band] : 50;
+      const bandName = t(`audioMotion.${band}`);
+      setAttr(lower, 'aria-label', t('soundWorkspace.eqLower', { band: bandName }));
+      setAttr(raise, 'aria-label', t('soundWorkspace.eqRaise', { band: bandName }));
       if (input.valueAsNumber !== value) input.valueAsNumber = value;
       paint(value);
+      // A disabled step button drops keyboard focus back on the document.
+      // Stay on the band so the next arrow key can reverse the adjustment.
+      if (!locked && ((value <= 0 && document.activeElement === lower) ||
+          (value >= 100 && document.activeElement === raise))) input.focus({ preventScroll: true });
+      setDisabled(lower, locked || value <= 0);
+      setDisabled(raise, locked || value >= 100);
     }
     const retryable = ready && !hasEdit && pending === null && result === 'failed';
     setHidden(retry, !retryable);
@@ -441,31 +534,39 @@ export const createAudioMotion = (ctx: Ctx): Page => {
 
   return {
     el,
-    anchors: { equalizer: eqGroup, spatial: spatial.el, routing: spatial.routing, soundCheck, playbackBehavior: behaviorPanel, playbackLevels: levelPanel,
-      conversationAwareness: playback.conversation },
+    anchors: { equalizer: eqGroup, spatial: spatial.el, immersion: spatial.immersion, routing: spatial.routing, soundCheck, playbackBehavior: behaviorPanel, playbackLevels: levelPanel,
+      conversationAwareness: playback.conversation, personalizedVolume: playback.volume, sleep: playback.sleep },
+    renderAll: () => {
+      // The full render also paints the EQ, pose, levels and current track.
+      // The incremental handlers below run only when later reports arrive.
+      render();
+      audition?.updatePose();
+      level?.update();
+    },
     sections: {
       features: render,
       equalizer: renderEqualizer,
-      outputRoute: () => { renderOutput(); renderSpatial(); level.render(); },
+      outputRoute: () => { renderOutput(); renderSpatial(); level?.render(); },
       spotifySpatial: () => { renderOutput(); renderSpatial(); },
       nowPlaying: renderSpatial,
       spotifyPose: spatial.paintPose,
       spotifyLevels: spatial.paintLevels,
-      spatial: audition.updatePose,
-      headphoneLevel: level.update,
+      spatial: () => audition?.updatePose(),
+      headphoneLevel: () => level?.update(),
     },
     enter: () => {
       pageActive = true;
-      syncSpatial();
-      level.setExpanded(levelPanel.open);
+      syncSpatial(true);
+      if (levelPanel.open) mountLevel().setExpanded(true);
     },
     leave: () => {
       pageActive = false;
-      window.clearTimeout(levelScrollTimer);
+      window.clearTimeout(toolScrollTimer);
       syncSpatial();
       commit();
+      pointer = drag = null;
       comparison = null;
-      level.setExpanded(false);
+      level?.setExpanded(false);
     },
   };
 };

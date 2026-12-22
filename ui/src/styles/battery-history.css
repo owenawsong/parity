@@ -5,59 +5,184 @@
 .wp-batteries button.wp-battery .wp-battery__label { transition: color 140ms ease-out; }
 @media (hover: hover) {
   .wp-batteries button.wp-battery:hover .wp-battery__label { color: var(--text-primary); }
+  .wp-batteries button.wp-battery:hover .wp-battery__label::after,
+  .wp-batteries button.wp-battery:focus-visible .wp-battery__label::after {
+    content: ''; display: inline-block; width: 4px; height: 4px; margin-inline: 4px -8px;
+    border-block-start: 1px solid currentColor; border-inline-end: 1px solid currentColor;
+    transform: translateY(-1px) rotate(45deg);
+  }
 }
 @media (prefers-reduced-motion: reduce) {
   .wp-batteries button.wp-battery .wp-battery__label { transition: none; }
 }
 .wp-batteries button.wp-battery:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-.wp-charge-page { display: grid; gap: 18px; align-content: start; }
+.wp-content-heading + .wp-charge-page {
+  display: flex; flex-direction: column; gap: 16px; width: min(100%, var(--page-measure));
+  container: battery / inline-size;
+}
 .wp-charge-page > .wp-seg { margin: 0; }
-.wp-charge-card {
-  padding: clamp(16px, 3vw, 25px);
-  border-radius: 17px; background: var(--surface-card); border: 1px solid var(--separator);
+.wp-charge-card, .wp-charge-alerts, .wp-charge-storage {
+  padding: 16px;
+  border-radius: 16px;
+  background: var(--surface-card);
 }
-.wp-charge-card__top, .wp-charge-chart__axis { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-.wp-charge-card__top { font-size: 12px; color: var(--text-secondary); min-height: 23px; align-items: center; }
-.wp-charge-card__top > :first-child { color: var(--text-primary); font-weight: 620; }
+.wp-charge-card__top, .wp-charge-chart__axis {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 8px;
+}
+.wp-charge-card__top { font-size: 12px; color: var(--text-secondary); }
+.wp-charge-card__top > :first-child { color: var(--text-primary); font-weight: 600; }
+.wp-charge-card__top > :last-child { text-align: end; }
+.wp-charge-reading {
+  display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px;
+}
+.wp-charge-reading > :first-child { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: center; min-width: 0; }
 .wp-charge-number {
-  display: block; margin: 9px 0 3px; font: 620 clamp(34px, 6vw, 44px)/1.07 var(--font-display);
-  letter-spacing: -.045em; font-variant-numeric: tabular-nums;
+  display: block; font: 625 44px/1.05 var(--font-display);
+  letter-spacing: -.035em; font-variant-numeric: tabular-nums;
 }
-.wp-charge-meta { display: grid; gap: 1px; color: var(--text-secondary); font-size: 12px; line-height: 1.5; }
-.wp-charge-hint { font-size: 13px; color: var(--text-secondary); margin: 15px 0 0; }
+.wp-charge-change { display: grid; gap: 4px; text-align: end; flex: 0 0 auto; max-width: 42%; }
+.wp-charge-change strong { font: 600 15px/1.25 var(--font-display); font-variant-numeric: tabular-nums; }
+.wp-charge-change span { font-size: 12px; color: var(--text-secondary); }
+.wp-charge-meta { display: grid; gap: 2px; color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
+.wp-charge-hint { font-size: 13px; color: var(--text-secondary); margin: 12px 0 0; }
 .wp-charge-hint:empty { display: none; }
 .wp-charge-chart {
   --chart-ink: var(--success-text);
-  display: grid; grid-template-columns: max-content 1fr; gap: 5px 9px;
-  margin-top: 22px; font: 400 11px/1.4 var(--font-text); color: var(--text-secondary);
+  --chart-peer: var(--text-secondary);
+  display: grid; grid-template-columns: max-content minmax(0,1fr); gap: 8px;
+  margin-top: 12px; font: 400 12px/1.4 var(--font-text); color: var(--text-secondary);
 }
 .wp-charge-chart__input {
-  position: relative; height: clamp(100px, 18vh, 140px); margin-inline: 3px; touch-action: pan-y;
-  cursor: crosshair; outline-offset: 5px; border-radius: 2px;
+  position: relative; height: clamp(104px, 18vh, 164px); margin-inline: 4px;
+  touch-action: pan-y; cursor: crosshair; outline-offset: 4px; border-radius: 2px;
   background: linear-gradient(var(--separator), var(--separator)) center/100% 1px no-repeat;
   border-block: 1px solid var(--separator);
 }
 .wp-charge-chart__input svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .wp-charge-chart__input path { fill: none; vector-effect: non-scaling-stroke; stroke: var(--chart-ink); stroke-linecap: round; stroke-linejoin: round; }
+.wp-charge-chart path.wp-charge-chart__charging { stroke: var(--success-text); stroke-width: 3px; }
+.wp-charge-chart__cursor { position: absolute; inset-block: 0; width: 1px; background: var(--text-secondary); opacity: .48; pointer-events: none; }
 .wp-charge-chart__range { stroke-width: 3; opacity: .4; }
 .wp-charge-chart__line { stroke-width: 2; }
-.wp-charge-chart__marker { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--chart-ink); outline: 2px solid var(--surface-card); transform: translate(-50%,-50%); pointer-events: none; }
-.wp-charge-chart__scale { display: flex; flex-direction: column; justify-content: space-between; text-align: end; }
-.wp-charge-chart__axis { grid-column: 2; font-variant-numeric: tabular-nums; }
-.wp-charge-latest { margin: 0; padding-block: 0; min-height: 23px; font-size: 12px; }
-.wp-charge-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; padding-inline: 2px; }
-.wp-charge-stats > div { display: grid; gap: 4px; align-content: start; }
-.wp-charge-stats span, .wp-charge-preference p { color: var(--text-secondary); font-size: 12px; }
-.wp-charge-stats strong { font-size: 15px; font-weight: 570; font-variant-numeric: tabular-nums; }
-.wp-charge-estimate { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 14px; padding-inline: 2px; }
-.wp-charge-estimate div { display: grid; gap: 2px; }
-.wp-charge-estimate strong { font-size: 14px; font-weight: 600; }
-.wp-charge-estimate span { font-size: 12px; color: var(--text-secondary); }
-.wp-charge-preference { display: flex; align-items: center; justify-content: space-between; gap: 16px; border-top: 1px solid var(--separator); padding: 14px 2px; }
-.wp-charge-preference strong, .wp-charge-preference label[for] { font-size: 14px; font-weight: 590; }
-.wp-charge-preference select { color: var(--text-primary); font: inherit; background: var(--surface-card); border: 1px solid var(--separator); border-radius: 7px; padding: 5px 8px; min-width: 74px; }
-.wp-charge-preference p { margin: 3px 0 0; max-width: 42ch; hyphens: none; text-wrap: pretty; }
+.wp-charge-chart path.wp-charge-chart__companion { stroke: var(--chart-peer); stroke-width: 1.8; stroke-dasharray: 4 4; }
+.wp-charge-keys { grid-column: 1/-1; display: flex; gap: 4px 12px; align-items: center; flex-wrap: wrap; }
+.wp-charge-keys:not(:has(> :not([hidden]))) { display: none; }
+.wp-charge-key { display: inline-flex; align-items: center; gap: 4px; color: var(--success-text); font: 550 12px/1.4 var(--font-text); }
+.wp-charge-key .wp-icon { width: 14px; height: 14px; }
+.wp-charge-keys button { margin-inline-start: auto; }
+.wp-charge-compare {
+  display: flex; flex-wrap: wrap; gap: 4px 12px;
+  color: var(--text-primary); font: 550 12px/1.4 var(--font-text); font-variant-numeric: tabular-nums;
+}
+.wp-charge-compare span { display: inline-flex; gap: 6px; align-items: center; min-inline-size: 11ch; }
+.wp-charge-compare span::before { content: ''; width: 16px; border-block-start: 2px solid var(--chart-ink); }
+.wp-charge-compare span + span::before { border-block-start: 2px dashed var(--chart-peer); }
+.wp-charge-chart__marker {
+  position: absolute; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--chart-ink); outline: 2px solid var(--surface-card);
+  transform: translate(-50%,-50%); pointer-events: none;
+}
+.wp-charge-chart__peer { background: var(--chart-peer); }
+.wp-charge-chart__scale { display: flex; flex-direction: column; justify-content: space-between; text-align: end; margin-block: -7px; }
+.wp-charge-chart__axis { grid-column: 2; direction: ltr; font-variant-numeric: tabular-nums; }
+.wp-charge-chart__axis > :last-child { text-align: end; }
+.wp-charge-chart__navigation {
+  grid-column: 1/-1; display: flex; justify-content: space-between;
+  flex-wrap: wrap; align-items: center; column-gap: 8px;
+}
+.wp-charge-stepper { display: flex; direction: ltr; gap: 4px; align-items: center; font-variant-numeric: tabular-nums; }
+.wp-charge-stepper button {
+  display: grid; place-items: center; flex: none; inline-size: 32px; block-size: 32px;
+  padding: 0; border: 0; border-radius: 8px; color: var(--text-primary);
+  background: var(--fill-control); cursor: pointer;
+  transition: background var(--dur-fast) var(--ease-standard);
+}
+.wp-charge-stepper button:enabled:hover { background: var(--fill-control-hover); }
+.wp-charge-stepper button:disabled { background: transparent; color: var(--text-disabled); cursor: default; }
+.wp-charge-stepper button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.wp-charge-stepper button .wp-icon { width: 16px; height: 16px; }
+.wp-charge-stepper span { text-align: center; min-width: 5ch; }
+.wp-charge-latest, .wp-charge-zoom { min-height: 32px; font-size: 12px; text-align: end; }
+.wp-charge-latest:disabled { visibility: hidden; }
+.wp-charge-stats {
+  display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 8px;
+  padding-inline: 4px;
+}
+.wp-charge-stats > div { display: grid; gap: 4px; align-content: start; min-width: 0; }
+.wp-charge-stats span, .wp-charge-preference p, .wp-charge-alerts > p { color: var(--text-secondary); font-size: 12px; }
+.wp-charge-stats strong { font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.wp-charge-estimate { display: grid; gap: 8px; border-block-start: 1px solid var(--separator); padding-block-start: 12px; margin-block-start: 8px; }
+.wp-charge-page h2 { font: 600 15px/1.35 var(--font-text); margin: 0; }
+.wp-charge-pair-estimate {
+  display: grid; grid-template-columns: max-content minmax(0,1fr); align-items: baseline;
+  column-gap: 12px;
+}
+.wp-charge-pair-estimate strong {
+  font: 620 24px/1.2 var(--font-display);
+  letter-spacing: -.025em; font-variant-numeric: tabular-nums;
+}
+.wp-charge-pair-estimate span { color: var(--text-secondary); font-size: 13px; text-align: end; }
+.wp-charge-pair-estimate:has(> strong[hidden]) { grid-template-columns: minmax(0,1fr); }
+.wp-charge-pair-estimate:has(> strong[hidden]) span { text-align: start; }
+.wp-charge-forecast-items { display: grid; gap: 12px; grid-template-columns: repeat(2,minmax(0,1fr)); }
+.wp-charge-forecast-items:not(:has(> :nth-child(2):not([hidden]))) { grid-template-columns: minmax(0,1fr); }
+.wp-charge-pair-estimate:not([hidden]) + .wp-charge-forecast-items { padding-block-start: 8px; border-block-start: 1px solid var(--separator); }
+.wp-charge-pair-estimate:not([hidden]):has(> strong[hidden]) + .wp-charge-forecast-items { padding-block-start: 4px; border-block-start: 0; }
+.wp-charge-forecast-item { display: grid; gap: 4px; min-width: 0; align-content: start; }
+.wp-charge-forecast-item > :first-child { font-size: 12px; color: var(--text-secondary); }
+.wp-charge-forecast-item strong {
+  font: 580 16px/1.2 var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+.wp-charge-pair-estimate:has(> strong[hidden]) + .wp-charge-forecast-items strong { font: 620 20px/1.2 var(--font-display); }
+.wp-charge-observed { color: var(--text-secondary); font-size: 12px; line-height: 1.4; }
+.wp-charge-estimate > p { margin: 0; }
+.wp-charge-unavailable, .wp-charge-gap { font-size: 13px; line-height: 1.45; color: var(--text-secondary); margin: 0; padding-inline: 4px; }
+.wp-charge-unavailable { border-block-start: 1px solid var(--separator); margin-block-start: 8px; padding: 12px 0 0; }
+.wp-charge-gap { border-inline-start: 2px solid var(--separator); padding-inline-start: 12px; }
+.wp-charge-options { display: grid; gap: 16px; }
+.wp-charge-alerts, .wp-charge-storage { display: grid; gap: 0; }
+.wp-charge-alerts > p { margin: 4px 0 8px; }
+.wp-charge-preference {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0;
+}
+.wp-charge-alerts .wp-charge-preference { padding-block: 8px; }
+.wp-charge-alerts .wp-charge-preference:last-child { padding-block-end: 0; }
+.wp-charge-preference + .wp-charge-preference { border-block-start: 1px solid var(--separator); }
+.wp-charge-options p[role='status'] { margin: 0; color: var(--warning-text); }
+.wp-charge-preference strong, .wp-charge-preference label[for] { font-size: 14px; font-weight: 600; }
+.wp-charge-preference select {
+  color: var(--text-primary); font: inherit; background: var(--fill-control); border: 0; border-radius: 8px;
+  min-block-size: 32px; padding: 5px 8px; min-inline-size: 80px; flex: 0 0 auto;
+}
+.wp-charge-preference p { margin: 4px 0 0; max-width: 50ch; hyphens: none; text-wrap: pretty; }
+@container battery (max-width: 404px) {
+  .wp-charge-card, .wp-charge-alerts, .wp-charge-storage { padding: 12px; }
+  .wp-charge-number { font-size: 40px; }
+  .wp-charge-reading > :first-child { display: grid; }
+  .wp-charge-chart__input { height: 104px; }
+  .wp-charge-pair-estimate { grid-template-columns: minmax(0,1fr) minmax(0,1fr); }
+  .wp-charge-pair-estimate strong { font-size: 21px; }
+  .wp-charge-pair-estimate:has(> strong[hidden]) + .wp-charge-forecast-items strong { font-size: 18px; }
+  .wp-charge-estimate:has(> .wp-charge-pair-estimate:not([hidden]) > strong[hidden]) {
+    grid-template-columns: minmax(0,max-content) minmax(0,1fr); align-items: baseline;
+  }
+  .wp-charge-pair-estimate:has(> strong[hidden]) span { text-align: end; }
+  .wp-charge-forecast-items, .wp-charge-estimate > p { grid-column: 1/-1; }
+}
+@container battery (max-width: 300px) {
+  .wp-charge-pair-estimate { grid-template-columns: minmax(0,1fr); row-gap: 4px; }
+  .wp-charge-pair-estimate span { text-align: start; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wp-charge-stepper button { transition: none; }
+}
 @media (forced-colors:active) {
-  .wp-charge-chart { --chart-ink: Highlight; }
+  .wp-charge-card, .wp-charge-alerts, .wp-charge-storage { border: 1px solid CanvasText; }
+  .wp-charge-chart { --chart-ink: CanvasText; --chart-peer: CanvasText; }
+  .wp-charge-chart path.wp-charge-chart__charging { stroke: Highlight; }
+  .wp-charge-key { color: Highlight; }
+  .wp-charge-chart .wp-charge-chart__peer { background: Canvas; border: 1px solid CanvasText; }
   .wp-charge-chart__input path, .wp-charge-chart__marker { forced-color-adjust: none; }
+  .wp-charge-stepper button:enabled, .wp-charge-preference select { border: 1px solid ButtonText; }
 }

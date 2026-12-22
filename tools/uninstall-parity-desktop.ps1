@@ -34,34 +34,55 @@ function Get-ManagedPath([string]$Relative) {
     return $path
 }
 
+function Get-ParityRemovalPlan([string]$Answer) {
+    if ($Answer -ceq 'Yes') { return 'Both' }
+    if ($Answer -ceq 'No') { return 'DesktopOnly' }
+    return 'Cancel'
+}
+
 try {
     Assert-PhysicalPath $directory
-    Assert-PhysicalPath $manifestPath
-    Assert-PhysicalPath $scriptPath
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
-    if ($manifest.product -ne 'Parity' -or $manifest.schema -ne 1 -or $manifest.files.path -notcontains 'Pairside.exe') {
-        throw 'This folder does not contain a verified Parity installation.'
-    }
-
+    $keptBluetooth = $false
     if ($live) {
         Add-Type -AssemblyName System.Windows.Forms
         if ([Windows.Forms.MessageBox]::Show(
-            'Remove Parity from this PC? Parity will keep your preferences. If you added AirPods controls, Windows will ask for approval to restore the Bluetooth adapter.',
-            'Uninstall Parity', 'YesNo', 'Question') -ne 'Yes') { exit 0 }
+            'Remove the Parity desktop app from your Windows account? Your preferences will be kept. If Parity Bluetooth controls are installed, you can choose what to do with them next.',
+            'Uninstall Parity', 'YesNo', 'Question', 'Button2') -ne 'Yes') { return }
     }
 
     $lockPath = Join-Path (Split-Path -Parent $directory) ('.' + (Split-Path -Leaf $directory) + '.install.lock')
-    $updateLock = [IO.FileStream]::new($lockPath, 'OpenOrCreate', 'ReadWrite', 'None', 1, 'DeleteOnClose')
+    # Select the FileOptions overload explicitly. A string can bind to the Boolean overload.
+    $updateLock = [IO.FileStream]::new($lockPath, [IO.FileMode]::OpenOrCreate, [IO.FileAccess]::ReadWrite,
+        [IO.FileShare]::None, 1, [IO.FileOptions]::DeleteOnClose)
     try {
+        # Setup may have updated the inventory while the first prompt was open.
+        Assert-PhysicalPath $manifestPath
+        Assert-PhysicalPath $scriptPath
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($manifest.product -ne 'Parity' -or $manifest.schema -ne 1 -or $manifest.files.path -notcontains 'Pairside.exe') {
+            throw 'This folder does not contain a verified Parity installation.'
+        }
         if (Get-Process -Name Pairside -ErrorAction SilentlyContinue | Where-Object Path -eq $program) {
             throw 'Quit Parity from its tray menu before uninstalling.'
         }
         $paths = @(foreach ($entry in $manifest.files) { Get-ManagedPath $entry.path })
         if ($live -and $manifest.bluetooth -eq 'parity') {
+            $plan = 'DesktopOnly'
             $folder = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'Parity Bluetooth'
             $remover = Join-Path $folder 'Remove-ParityBluetooth.ps1'
             $component = (Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Parity\Installer' -ErrorAction SilentlyContinue).OwnsBluetoothFolder
             if ($component -eq 1 -or (Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\ParityBluetoothService')) {
+                $answer = [Windows.Forms.MessageBox]::Show(
+                    ("Also remove Parity Bluetooth controls for everyone on this PC?`r`n`r`n" +
+                     "Yes - Remove the desktop app and ask for administrator approval to restore Windows Bluetooth. Devices may disconnect. Other users will lose Parity controls.`r`n`r`n" +
+                     "No - Remove only your desktop app. Keep the shared Bluetooth service and driver installed.`r`n`r`n" +
+                     'Cancel - Keep everything installed.'),
+                    'Shared Bluetooth controls', 'YesNoCancel', 'Question', 'Button3')
+                $plan = Get-ParityRemovalPlan $answer
+                if ($plan -eq 'Cancel') { return }
+                $keptBluetooth = $plan -eq 'DesktopOnly'
+            }
+            if ($plan -eq 'Both') {
                 Assert-PhysicalPath $folder
                 Assert-PhysicalPath $remover
                 $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
@@ -106,12 +127,16 @@ try {
             if (Test-Path -LiteralPath $entry) { Remove-Item -LiteralPath $entry }
         }
         Remove-Item -LiteralPath $manifestPath, $scriptPath
+        if (!(Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $directory }
     } finally {
         $updateLock.Dispose()
     }
-    if (!(Get-ChildItem -LiteralPath $directory -Force | Select-Object -First 1)) { Remove-Item -LiteralPath $directory }
     if ($live) {
-        [void][Windows.Forms.MessageBox]::Show('Parity was removed.', 'Uninstall Parity', 'OK', 'Information')
+        $message = 'The Parity desktop app was removed from your account.'
+        if ($keptBluetooth) {
+            $message += "`r`n`r`nParity Bluetooth controls were left installed for this PC. To remove them later, run Parity Setup, select Desktop app only, then uninstall Parity from Installed apps and choose Yes for shared Bluetooth controls."
+        }
+        [void][Windows.Forms.MessageBox]::Show($message, 'Uninstall Parity', 'OK', 'Information')
     }
 } catch {
     if ($live) {

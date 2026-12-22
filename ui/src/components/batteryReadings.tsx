@@ -97,7 +97,7 @@ const createReading = (part: Part, parent: HTMLElement, open?: (part: Part) => v
       const source = broadcast ? t(`battery.source.${broadcast.source}`) : null;
       const title = broadcast && source ? `${source} · ${caseAge(broadcast.seenAt).timestamp}` : age?.timestamp;
       const detail = unavailable === 'unknown' ? t('battery.openLid') : title ?? null;
-      setAttr(el, 'title', detail);
+      setAttr(el, 'title', open ? [t('battery.history'), detail].filter(Boolean).join(' · ') : detail);
       if (open) setAttr(el, 'aria-description', detail);
       setHidden(reading, !showReading);
       if (!showReading) {

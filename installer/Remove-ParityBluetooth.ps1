@@ -33,6 +33,7 @@ try {
     }
     Assert-Regular $programs
     Get-ComponentTree $folder | Out-Null
+    . (Join-Path $folder 'UsbIpShutdownTask.ps1')
     $program = Join-Path $folder 'Parity.Bluetooth.exe'
     $serviceKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\ParityBluetoothService'
     $service = Get-ItemProperty -LiteralPath $serviceKey -ErrorAction SilentlyContinue
@@ -48,9 +49,12 @@ try {
         throw 'Repair Parity Setup before removing the Bluetooth component.'
     }
     $driverKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\usbip2_ude'
-    $wpodsInstalled = Test-Path -LiteralPath 'HKLM:\SYSTEM\CurrentControlSet\Services\WPodsService'
+    $wpodsKey = 'HKLM:\SYSTEM\CurrentControlSet\Services\WPodsService'
     $restart = $false
-    if ($record.OwnsUsbIp -eq 1 -and !$wpodsInstalled -and (Test-Path -LiteralPath $driverKey) -and
+    $driverRemoved = $false
+    # A shared or replaced task belongs to its current owner. The vendor uninstaller deletes it by name.
+    if ($record.OwnsUsbIp -eq 1 -and !(Test-Path -LiteralPath $wpodsKey) -and (Test-Path -LiteralPath $driverKey) -and
+        (Test-UsbIpTaskRemoval) -and
         [Windows.Forms.MessageBox]::Show(
             'Also remove the USB/IP driver installed by Parity? Keep it if another app uses USB/IP.',
             'USB/IP driver', 'YesNo', 'Question', 'Button2') -eq 'Yes') {
@@ -62,12 +66,20 @@ try {
         if ($signature.Status -ne 'Valid' -or ($signature.SignerCertificate.SubjectName.Format($true) -split '\r?\n') -cnotcontains 'O=Cloudyne Systems (Scheibling Consulting AB)') {
             throw 'The USB/IP uninstaller could not be verified. Remove it separately through Windows Installed apps.'
         }
-        $driver = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010' -WindowStyle Hidden -Wait -PassThru
-        if ($driver.ExitCode -notin 0, 3010) { throw 'The USB/IP driver could not be removed.' }
-        $restart = $driver.ExitCode -eq 3010
-        Remove-ItemProperty -LiteralPath $ownership -Name OwnsUsbIp
-        Remove-ItemProperty -LiteralPath $ownership -Name UsbIpNeedsRestart -ErrorAction SilentlyContinue
+        # The user may have left this dialog open while another installer changed ownership.
+        if (!(Test-Path -LiteralPath $wpodsKey) -and (Test-UsbIpTaskRemoval)) {
+            $driver = Start-Process -FilePath $uninstaller -ArgumentList '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /RESTARTEXITCODE=3010' -WindowStyle Hidden -Wait -PassThru
+            if ($driver.ExitCode -notin 0, 3010) { throw 'The USB/IP driver could not be removed.' }
+            $restart = $driver.ExitCode -eq 3010
+            $driverRemoved = $true
+        }
     }
+    if (!$driverRemoved -and $record.UsbIpShutdownTask -and !(Test-Path -LiteralPath $wpodsKey)) {
+        Invoke-UsbIpTaskOperation Release
+    }
+    # With the component gone, a retained USB/IP install is now managed independently.
+    Set-UsbIpTaskReceipt $null
+    Remove-ItemProperty -LiteralPath $ownership -Name OwnsUsbIp, UsbIpNeedsRestart -ErrorAction SilentlyContinue
     foreach ($path in @(Get-ComponentTree $folder)) {
         if ([IO.File]::Exists($path)) { [IO.File]::Delete($path) }
         elseif ([IO.Directory]::Exists($path)) { [IO.Directory]::Delete($path) }

@@ -38,6 +38,7 @@ internal sealed partial class TrayApp
         var (angle, level) = SpatialRenderPrefs(address);
         _spotify.SetSpeakerAngle(angle);
         _spotify.SetLevel(level);
+        _spotify.SetImmersion(_prefs.SpatialImmersion);
     }
 
     private SpatialApp? ResolveSoundSource(ulong address, string? key)

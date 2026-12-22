@@ -1,8 +1,16 @@
 import type { Art } from './protocol';
 
 const imported = window.parityArtwork;
-const localHardware = imported?.hardware ?? AIRPODS_LOCAL_ART;
-export const popupArtwork = imported?.popups ?? AIRPODS_LOCAL_POPUPS;
+const localHardware = imported ? { ...AIRPODS_LOCAL_ART, ...imported.hardware } : AIRPODS_LOCAL_ART;
+// A pack may cover just one pair. Retain the other catalog entries, but
+// never cover a custom still with a different set's animation.
+const mergedPopups = () => {
+  if (!imported) return AIRPODS_LOCAL_POPUPS;
+  const models = { ...AIRPODS_LOCAL_POPUPS };
+  for (const key of Object.keys(imported.hardware)) delete models[key];
+  return { ...models, ...imported.popups };
+};
+export const popupArtwork = mergedPopups();
 export const hasImportedArtwork = !!imported;
 
 export function setArtworkVideo(video: HTMLVideoElement, source: string) {
@@ -35,8 +43,10 @@ export const headphoneFinishes = (model?: string) => {
   return finishes.filter(finish => localHardware && Object.hasOwn(localHardware, finish.key));
 };
 
-export const finishArtworkKey = (model: string, finish?: string): string =>
-  finish ? headphoneFinishes(model).find(option => option.id === finish)?.key ?? model : model;
+export const finishArtworkKey = (model: string, finish?: string): string => {
+  const key = model === 'AirPods Max' && !imported?.hardware[model] ? 'AirPods Max 1' : model;
+  return finish ? headphoneFinishes(key).find(option => option.id === finish)?.key ?? key : key;
+};
 
 export const hardwareArt = (model?: string, bundledOnly = false, finish?: string): HardwareArtwork | null => {
   const key = model && finishArtworkKey(model, finish);
@@ -50,7 +60,7 @@ const familyArtwork: Record<Art, string> = {
   airpods3: 'AirPods 3',
   airpods4: 'AirPods 4',
   pro: 'AirPods Pro 2',
-  max: 'AirPods Max',
+  max: 'AirPods Max 1',
 };
 
 // Fresh Windows pairings can lack a model number until the controls connect.
@@ -62,19 +72,28 @@ export function deviceArtwork(device: { model?: string; artModel?: string; art: 
 
   const named = device.name.match(/\bAirPods\s+(?:(Pro|Max)\b(?:\s+\(?([1-3])(?:st|nd|rd)?\b)?|\(?([1-5])(?:st|nd|rd|th)?\b)/i);
   let representative = familyArtwork[device.art] ?? familyArtwork.airpods;
-  if (device.art === 'airpods' && named) {
+  if (named) {
     const [, family, generation, standard] = named;
-    representative = family?.toLowerCase() === 'max' ? familyArtwork.max :
-      family?.toLowerCase() === 'pro' ? `AirPods Pro ${generation ?? '2'}` : `AirPods ${standard}`;
+    if (family?.toLowerCase() === 'max' && (device.art === 'airpods' || device.art === 'max')) {
+      representative = generation === '2' ? 'AirPods Max 2' : familyArtwork.max;
+    } else if (family?.toLowerCase() === 'pro' && (device.art === 'airpods' || device.art === 'pro')) {
+      representative = `AirPods Pro ${generation ?? '2'}`;
+    } else if (standard && (device.art === 'airpods' || (device.art === 'airpods4' && /[45]/.test(standard)))) {
+      representative = standard === '4' && /\bANC\b|active noise cancellation/i.test(device.name)
+        ? 'AirPods 4 (ANC)' : `AirPods ${standard}`;
+    }
   }
-  return AIRPODS_MODEL_ART[representative];
+  return hardwareArt(representative, bundledOnly, finish) ?? AIRPODS_MODEL_ART[familyArtwork.airpods];
 }
 
 export const overviewMotion = (key: string) => {
-  const waiting = imported?.waiting ?? AIRPODS_WAITING_MOTION;
-  const connections = imported?.connections ?? AIRPODS_CONNECT_MOTION;
+  const lookup = <T>(pack: Record<string, T> | undefined, catalog: Record<string, T> | null): T | null => {
+    if (pack && Object.hasOwn(pack, key)) return pack[key];
+    if (imported && Object.hasOwn(imported.hardware, key)) return null;
+    return catalog && Object.hasOwn(catalog, key) ? catalog[key] : null;
+  };
   return {
-    waiting: waiting && Object.hasOwn(waiting, key) ? waiting[key] : null,
-    success: connections && Object.hasOwn(connections, key) ? connections[key] : null,
+    waiting: lookup(imported?.waiting, AIRPODS_WAITING_MOTION),
+    success: lookup(imported?.connections, AIRPODS_CONNECT_MOTION),
   };
 };

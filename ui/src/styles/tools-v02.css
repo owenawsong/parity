@@ -10,6 +10,7 @@
   cursor: pointer;
 }
 .wp-tool-details summary::-webkit-details-marker { display: none; }
+.wp-tool-details > summary:hover { background-color: var(--fill-subtle-hover); }
 .wp-tool-details summary:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: -3px;
@@ -19,6 +20,10 @@
 .wp-tool-details summary > .wp-icon { color: var(--text-secondary); }
 .wp-tool-details summary > .wp-icon:last-child { margin-inline-start: auto; width: 13px; }
 .wp-tool-details[open] > summary > .wp-icon:last-child { rotate: 180deg; }
+@media (prefers-reduced-motion: no-preference) {
+  .wp-tool-details > summary { transition: background-color 125ms ease-out; }
+  .wp-tool-details > summary > .wp-icon:last-child { transition: rotate 170ms var(--ease-enter); }
+}
 .wp-tool-details__body { border-block-start: 1px solid var(--pairside-line); }
 .wp-tool-details + .wp-tool-details { margin-block-start: -10px; }
 .wp-listen-card__field { display: grid; gap: 5px; min-width: 0; }

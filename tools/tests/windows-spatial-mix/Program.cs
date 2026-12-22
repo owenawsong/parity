@@ -7,6 +7,19 @@ using NAudio.Wave.SampleProviders;
 using WPods.Audio;
 
 static void Check(bool pass, string issue) { if (!pass) throw new Exception(issue); }
+if (args is ["--surround-input"])
+{
+    using var devices = new MMDeviceEnumerator();
+    using var endpoint = FindTestEndpoint(devices);
+    SurroundInputProbe.Run(endpoint);
+    return;
+}
+var sixDistinct = new double[8, 6];
+for (int i = 0; i < 6; i++) sixDistinct[i < 4 ? i : i + 2, i] = .001;
+Check(SurroundInputProbe.SeparatesSix(sixDistinct), "Six discrete sources on a 7.1 endpoint were missed.");
+sixDistinct[7, 4] = .001;
+Check(!SurroundInputProbe.SeparatesSix(sixDistinct), "Duplicated rear channels passed the separation check.");
+Check(!SurroundInputProbe.SeparatesSix(new double[2, 6]), "A stereo mix passed the separation check.");
 if (args.Contains("--quiet-stream"))
 {
     using var output = new WasapiOut(AudioClientShareMode.Shared, true, 30);
@@ -141,6 +154,119 @@ Check(resumed[200] == .5f && resumed[201] == -.5f && !resumed.AsSpan(296).Contai
 queue.Push(Frames(-.5f, 60));
 queue.Read(resumed);
 Check(resumed[0] == 0 && resumed[100] == -.5f && resumed[101] == .5f, "Audio must ramp back in after a gap");
+Check(queue.Totals == new SpatialPlaybackBuffer.Diagnostics(1, 0, 70, 1, 70),
+    "A partial gap and one overflow should report their complete stereo frame counts");
+
+// Consume the final frame at a callback boundary. Split both fades across
+// small callbacks and resume before, at and after the end of the fade to zero.
+foreach (int gapFrames in new[] { 8, 48, 80 })
+{
+    const int rampFrames = 48, callbackFrames = 8;
+    var buffered = new SpatialPlaybackBuffer(96);
+    buffered.Push(Frames(.5f, 96));
+    buffered.Read(new float[96 * 2]);
+    var gap = new float[gapFrames * 2];
+    for (int i = 0; i < gap.Length; i += callbackFrames * 2)
+        buffered.Read(gap.AsSpan(i, callbackFrames * 2));
+    for (int frame = 0; frame < gapFrames; frame++)
+    {
+        float expected = .5f * Math.Max(0, rampFrames - frame) / rampFrames;
+        Check(Math.Abs(gap[frame * 2] - expected) < 1e-6f && Math.Abs(gap[frame * 2 + 1] + expected) < 1e-6f,
+            $"Empty callback interrupted the stereo fade at frame {frame} of {gapFrames}");
+    }
+
+    buffered.Push(Frames(-.25f, 64));
+    var restart = new float[64 * 2];
+    for (int i = 0; i < restart.Length; i += callbackFrames * 2)
+        buffered.Read(restart.AsSpan(i, callbackFrames * 2));
+    for (int frame = 0; frame < restart.Length / 2; frame++)
+    {
+        float mix = Math.Min(frame, rampFrames) / (float)rampFrames;
+        float expected = float.Lerp(gap[^2], -.25f, mix);
+        Check(Math.Abs(restart[frame * 2] - expected) < 1e-6f && Math.Abs(restart[frame * 2 + 1] + expected) < 1e-6f,
+            $"Playback resumed discontinuously at frame {frame} after {gapFrames} missing frames");
+    }
+    Check(buffered.Totals == new SpatialPlaybackBuffer.Diagnostics(1, 1, gapFrames, 0, 0),
+        "Small callbacks should report one boundary gap after non-silent playback resumes");
+}
+
+var idleQueue = new SpatialPlaybackBuffer(96);
+var block = new float[192];
+var signalBlock = Frames(.5f, 96);
+idleQueue.Read(block);
+idleQueue.Push(Frames(.5f, 192)); // Initial overflow precedes the first rendered sample.
+idleQueue.Read(block);
+idleQueue.Push(new float[192]);
+idleQueue.Read(block);
+idleQueue.Read(block); // Resting at silence.
+idleQueue.Push(signalBlock);
+idleQueue.Read(block);
+for (int i = 0; i < 51; i++) idleQueue.Read(block); // Long pause after a non-silent sample.
+idleQueue.Push(signalBlock);
+idleQueue.Read(block);
+idleQueue.Read(block);
+idleQueue.Push(new float[192]); // Short empty interval ending in silence.
+idleQueue.Read(block);
+idleQueue.Push(Frames(0, 192)); // Queue overflow during silence.
+idleQueue.Read(block);
+idleQueue.Push(signalBlock);
+idleQueue.Read(block);
+idleQueue.Read(block); // End of source with no subsequent signal.
+Check(idleQueue.Totals == default, "Startup, silence, long pauses or teardown appeared as signal interruptions");
+
+long baselineAllocation = GC.GetAllocatedBytesForCurrentThread();
+for (int i = 0; i < 1000; i++)
+{
+    idleQueue.Push(signalBlock);
+    idleQueue.Read(block);
+    idleQueue.Read(block);
+}
+Check(GC.GetAllocatedBytesForCurrentThread() == baselineAllocation, "Queue diagnostics allocated in a playback callback");
+
+// PC Equalizer keeps the bridge alive when Spatial Audio is off. A re-enabled
+// renderer must see the current stream, even when the old track ended in bypass.
+var feed = new SpotifyBridge.SpatialFeed(true);
+feed.Equalizer.SetMode(true, false);
+const int modeFrames = 1024;
+byte[] modeOutput = new byte[modeFrames * 2 * sizeof(float)];
+float[] playing = new float[modeFrames * 2], silence = new float[modeFrames * 2];
+for (int i = 0; i < modeFrames; i++)
+    playing[2 * i] = playing[2 * i + 1] = .6f * MathF.Cos(i * 2 * MathF.PI / 128);
+void Pull(float[] source)
+{
+    feed.Buffer.Push(source);
+    feed.Read(modeOutput, 0, modeOutput.Length);
+}
+Pull(playing);
+feed.SetSpatial(false);
+Pull(playing); // The 20 ms transition ends while the old track is still playing.
+for (int i = 0; i < 12; i++) Pull(silence);
+feed.SetSpatial(true);
+Pull(silence);
+float stalePeak = 0;
+foreach (float sample in MemoryMarshal.Cast<byte, float>(modeOutput))
+    stalePeak = Math.Max(stalePeak, Math.Abs(sample));
+Check(stalePeak == 0, $"Re-enabling Spatial Audio replayed the bypassed track into silence (peak {stalePeak:G5})");
+Pull(playing);
+Check(MemoryMarshal.Cast<byte, float>(modeOutput).ContainsAnyExcept(0f), "Re-enabling Spatial Audio silenced the new track");
+
+// On the first audible callback the head pose should already match a renderer
+// that followed the same pose while the listener was in stereo.
+var resumedFeed = new SpotifyBridge.SpatialFeed(false);
+var referenceFeed = new SpotifyBridge.SpatialFeed(false);
+foreach (var renderer in new[] { resumedFeed, referenceFeed })
+{
+    renderer.Dsp.Pose(85, -15, 20);
+    renderer.Dsp.SetSpeakerAngle(55);
+    renderer.Buffer.Push(playing);
+    renderer.SetSpatial(true);
+}
+byte[] referenceOutput = new byte[modeOutput.Length];
+referenceFeed.Dsp.Process(referenceOutput); // Settle the reference at the latest position.
+referenceFeed.Read(referenceOutput, 0, referenceOutput.Length);
+resumedFeed.Read(modeOutput, 0, modeOutput.Length);
+Check(modeOutput.AsSpan().SequenceEqual(referenceOutput), "Spatial Audio faded in from a stale head pose or speaker angle");
+
 long? quiet = SpotifyBridge.ResumeWindow(1000, null, callAudio: true, captureActive: false);
 Check(quiet is null, "Call audio must prevent spatial resume");
 quiet = SpotifyBridge.ResumeWindow(2000, quiet, callAudio: false, captureActive: true);
@@ -151,6 +277,8 @@ quiet = SpotifyBridge.ResumeWindow(4100, quiet, callAudio: true, captureActive: 
 Check(quiet is null, "A second call must restart the quiet window");
 Check(SpotifyBridge.CanRetryResume(2000, 3000, 1000), "A missing endpoint must leave room for another reconnect attempt");
 Check(!SpotifyBridge.CanRetryResume(3000, 3000, 2200), "Reconnect retries must stop at the original deadline");
+Check(!SpotifyBridge.RejoinExpired(2999, 3000) && SpotifyBridge.RejoinExpired(3000, 3000) &&
+    !SpotifyBridge.RejoinExpired(3000, 0), "A route check cannot extend reconnect recovery or expire a call waiting for its quiet window");
 Check(SpotifyBridge.CanRetryResume(4000, 0, 3000), "A call can resume after its quiet window without a device reconnect deadline");
 Check(!SpotifyBridge.CanRetryResume(13000, 0, 3000) && !SpotifyBridge.CanRetryResume(4000, 0, null),
     "An unavailable endpoint must stop retrying, and an active call must block automatic startup");
@@ -214,10 +342,44 @@ Check(roles.SequenceEqual(new[] {"speakers","buds","call"}), "A later grouped ca
 roles = ["virtual", "virtual", "call"];
 WindowsSpatialMix.RestoreOwned(saved, r => roles[r], (r, v) => roles[r] = v, ["virtual","call"]);
 Check(roles.All(v => v == "call"), "An unplug left Windows pointing at a silent virtual endpoint");
+// Restore deletes the backup on success. A missing role during an audio service
+// restart is not proof that Windows has moved off the virtual device.
+static void ExpectPending(Action restore)
+{
+    try { restore(); }
+    catch (IOException) { return; }
+    throw new Exception("An incomplete Windows route read would have discarded the recovery backup.");
+}
+ExpectPending(() => WindowsSpatialMix.RestoreOwned(saved, _ => null,
+    (_, _) => throw new Exception("Wrote a role with no audio service"), []));
+foreach (int missing in new[] { 0, 1 })
+{
+    roles = ["virtual", "virtual", "call"];
+    ExpectPending(() => WindowsSpatialMix.RestoreOwned(saved, r => r == missing ? null : roles[r],
+        (_, _) => throw new Exception("Wrote a role before the complete snapshot"), ["buds","virtual","call"]));
+}
+roles = ["speakers", "virtual", "call"];
+ExpectPending(() => WindowsSpatialMix.RestoreOwned(saved, r => roles[r], (r, v) =>
+{
+    roles[r] = v;
+    roles[0] = null; // The independent console role disappeared during the write.
+}, ["speakers","buds","virtual","call"]));
+roles[0] = "speakers";
+int completedReads = 0;
+ExpectPending(() => WindowsSpatialMix.RestoreOwned(saved, r =>
+{
+    if (r == 2) completedReads++;
+    return r == 1 && completedReads >= 2 ? null : roles[r]; // Media disappears at final verification.
+}, (_, _) => throw new Exception("Rewrote a restored role"), ["speakers","buds","virtual","call"]));
+WindowsSpatialMix.RestoreOwned(saved, r => roles[r], (_, _) => throw new Exception("Rewrote a restored role"),
+    ["speakers","buds","virtual","call"]);
+roles = ["virtual", "virtual", null];
+WindowsSpatialMix.RestoreOwned(saved with { Calls = null }, r => roles[r], (r, v) => roles[r] = v, ["buds","virtual"]);
+Check(roles.SequenceEqual(new string?[] {"buds","buds",null}), "An optional call output blocked recovery");
 roles = ["buds", "changed", "call"];
 try { WindowsSpatialMix.Activate(saved, r => roles[r], (_, _) => throw new Exception("Changed a superseded default")); }
 catch (InvalidOperationException e) when (e.Message == "usePairDefault") { }
-Console.WriteLine("Passed media-only routing, communications isolation, user change, disconnect and superseded output checks.");
+Console.WriteLine("Passed media-only routing, communications isolation, user change, incomplete recovery, disconnect and superseded output checks.");
 
 if (args.Contains("--live-mix"))
 {

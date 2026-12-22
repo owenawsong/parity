@@ -347,9 +347,9 @@ internal sealed class RadioLink : IDisposable
             return true;
         }
         byte[][] fragments = u.Fragments!;
-        if (!_hci.TryReserveOwn(fragments))
+        if (!_hci.TryReserveOwn(u, out bool obsolete))
         {
-            return false;
+            return obsolete;
         }
         for (int i = 0; i < fragments.Length; i++)
         {
@@ -575,11 +575,11 @@ internal sealed class RadioLink : IDisposable
         }
         ulong setup = BinaryPrimitives.ReadUInt64LittleEndian(sp);
         byte[] buffer = u.In ? new byte[u.Length] : u.Data[8..];
-        if (u.Length == 4 && rt == (u.In ? 0xC2 : 0x42) && req == (u.In ? 0x01 : 0x02)
-            && !_device.TryGetPipeInterface((byte)index, out _))
+        if (u.Length == 4 && req == (u.In ? 0x01 : 0x02)
+            && (rt == (u.In ? 0xDE : 0x5E) || (rt == (u.In ? 0xC2 : 0x42) && !_device.TryGetPipeInterface((byte)index, out _))))
         {
             // MediaTek register read/write over the USB hardware path ("UHW", register address in wValue:wIndex), which
-            // WinUSB cannot send to an endpoint that does not exist. MediaTek's Linux driver sends it as 0xDE/0x5E.
+            // WinUSB cannot send to an endpoint that does not exist. Newer drivers request 0xDE/0x5E directly.
             if (!_uhwFallback)
             {
                 int le = _device.Control((setup & ~0xFFUL) | (u.In ? 0xDEUL : 0x5EUL), buffer, out uint lg);

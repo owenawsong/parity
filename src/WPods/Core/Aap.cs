@@ -313,8 +313,9 @@ internal static class Aap
     private static DeviceCapabilities CapabilityOf(byte id, byte value) => id switch
     {
         ListeningModeId when value == (byte)ListeningMode.Adaptive => DeviceCapabilities.ListeningMode | DeviceCapabilities.Adaptive,
-        ListeningModeId => DeviceCapabilities.ListeningMode,
-        AdaptiveStrengthId => DeviceCapabilities.Adaptive,
+        ListeningModeId when (ListeningMode)value is ListeningMode.Off or ListeningMode.NoiseCancellation or ListeningMode.Transparency =>
+            DeviceCapabilities.ListeningMode,
+        AdaptiveStrengthId when value <= 100 => DeviceCapabilities.ListeningMode | DeviceCapabilities.Adaptive,
         EarDetectionId => DeviceCapabilities.EarDetection,
         ConversationAwarenessId => DeviceCapabilities.ConversationAwareness,
         OneBudAncId => DeviceCapabilities.OneBudAnc,
@@ -335,8 +336,17 @@ internal static class Aap
         // Strings start at offset 11. The first build follows the
         // manufacturer and serial. Only the model and build are exposed.
         ReadOnlySpan<byte> rest = p[11..];
+        int nameEnd = rest.IndexOf((byte)0);
+        if (nameEnd < 0 || rest[(nameEnd + 1)..].IndexOf((byte)0) < 0)
+        {
+            return DeviceChange.None;
+        }
         string name = NextString(ref rest);
         string modelNumber = NextString(ref rest);
+        if (modelNumber.Length == 0)
+        {
+            return DeviceChange.None;
+        }
         _ = TakeInfoString(ref rest); // manufacturer
         _ = TakeInfoString(ref rest); // serial
         string? build = rest.IndexOf((byte)0) is > 0 and <= 32 ? NextString(ref rest) : null;

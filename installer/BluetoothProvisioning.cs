@@ -1,8 +1,12 @@
 using System;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
+using System.Security;
 using System.Security.Principal;
+using System.ServiceProcess;
 using System.Threading;
 using Microsoft.Win32;
 
@@ -22,10 +26,70 @@ internal static class BluetoothProvisioning
     private static readonly string ServiceExe = Path.Combine(Folder, "Parity.Bluetooth.exe");
     private static readonly string DriverFolder = Path.Combine(Programs, "USBip");
     private static readonly string DriverExe = Path.Combine(DriverFolder, "usbip.exe");
+    private const string ShutdownHelper = "UsbIpShutdownTask.ps1";
 
     internal static bool WPodsPresent { get { return KeyExists(@"SYSTEM\CurrentControlSet\Services\WPodsService"); } }
     internal static bool Installed { get { return KeyExists(ServiceKey); } }
     internal static bool PendingRestart { get { return Flag(BluetoothState, "WaitsForRestart"); } }
+
+    internal enum ServiceState { Unknown, RestartPending, Running, Starting, Stopping, NotRunning }
+
+    internal sealed class Installation
+    {
+        // A null registration means Setup could not read the service registration.
+        internal readonly bool? Registered;
+        internal readonly Version Version;
+        internal readonly ServiceState State;
+
+        internal Installation(bool? registered, Version version, ServiceState state)
+        {
+            Registered = registered;
+            Version = version;
+            State = state;
+        }
+    }
+
+    internal static Installation ReadInstallation()
+    {
+        bool? registered = null;
+        Version version = null;
+        try
+        {
+            using (var key = Registry.LocalMachine.OpenSubKey(ServiceKey))
+            {
+                registered = key != null;
+                if (key == null || !UsesExpectedBinary(key) || !File.Exists(ServiceExe))
+                    return new Installation(registered, null, ServiceState.Unknown);
+            }
+            version = InstalledFileVersion.Read(ServiceExe);
+            if (PendingRestart) return new Installation(true, version, ServiceState.RestartPending);
+            using (var service = new ServiceController(ServiceName))
+                return new Installation(true, version, ClassifyStatus(service.Status));
+        }
+        catch (SecurityException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (IOException) { }
+        catch (InvalidOperationException) { }
+        catch (Win32Exception) { }
+        catch (InvalidCastException) { }
+        return new Installation(registered, version, ServiceState.Unknown);
+    }
+
+    internal static bool? ReadWPodsPresence()
+    {
+        try { return WPodsPresent; }
+        catch (SecurityException) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (IOException) { return null; }
+    }
+
+    internal static ServiceState ClassifyStatus(ServiceControllerStatus status)
+    {
+        if (status == ServiceControllerStatus.Running) return ServiceState.Running;
+        if (status == ServiceControllerStatus.StartPending) return ServiceState.Starting;
+        if (status == ServiceControllerStatus.StopPending) return ServiceState.Stopping;
+        return ServiceState.NotRunning;
+    }
 
     private static bool KeyExists(string key)
     {
@@ -75,10 +139,14 @@ internal static class BluetoothProvisioning
         }
         using (var key = Registry.LocalMachine.OpenSubKey(ServiceKey))
         {
-            if (key != null && (!String.Equals(key.GetValue("ImagePath") as string, "\"" + ServiceExe + "\"", StringComparison.OrdinalIgnoreCase)
-                || !File.Exists(ServiceExe)))
+            if (key != null && (!UsesExpectedBinary(key) || !File.Exists(ServiceExe)))
                 throw new IOException("The registered Parity Bluetooth service points to an unexpected file. Its configuration was preserved.");
         }
+    }
+
+    private static bool UsesExpectedBinary(RegistryKey key)
+    {
+        return String.Equals(key.GetValue("ImagePath") as string, "\"" + ServiceExe + "\"", StringComparison.OrdinalIgnoreCase);
     }
 
     internal static void Unpack(string directory)
@@ -105,6 +173,47 @@ internal static class BluetoothProvisioning
         Directory.Delete(path, true);
     }
 
+    private static void ShutdownTask(string helper, string operation)
+    {
+        string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+        if (Setup.Run(powershell, "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File \"" + helper + "\" -Operation " + operation, false) != 0)
+            throw new IOException(operation == "CheckAbsent"
+                ? "Parity could not reserve the USB/IP shutdown task name. Existing tasks were preserved."
+                : "Parity could not finish the USB/IP shutdown task update. Retry Parity Setup.");
+    }
+
+    private static bool TaskReadyToAcquire()
+    {
+        using (var key = Registry.LocalMachine.OpenSubKey(InstallState))
+        {
+            string receipt = key == null ? null : key.GetValue("UsbIpShutdownTask") as string;
+            return receipt != null && receipt.StartsWith("idle:", StringComparison.Ordinal) && Flag(InstallState, "OwnsUsbIp");
+        }
+    }
+
+    internal static bool PreviousServiceWasActive()
+    {
+        using (var service = new ServiceController(ServiceName))
+        {
+            var status = service.Status;
+            return status == ServiceControllerStatus.Running || status == ServiceControllerStatus.StartPending;
+        }
+    }
+
+    internal static void RestoreServiceBeforeSwap(bool wasActive)
+    {
+        if (!wasActive) return;
+        // The old service registration is still intact before the package swap.
+        using (var service = new ServiceController(ServiceName))
+        {
+            if (service.Status == ServiceControllerStatus.StopPending)
+                service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(60));
+            if (service.Status == ServiceControllerStatus.Stopped)
+                service.Start();
+            service.WaitForStatus(ServiceControllerStatus.Running, TimeSpan.FromSeconds(30));
+        }
+    }
+
     internal static int Install()
     {
         return WithLock(delegate
@@ -117,13 +226,17 @@ internal static class BluetoothProvisioning
             string previous = Path.Combine(work, "previous");
             bool startAfterRestart = PendingRestart || Flag(InstallState, "UsbIpNeedsRestart");
             bool wasInstalled = Installed;
+            bool restartPreviousService = false;
             bool swapped = false;
             bool retainBackup = false;
             byte[] remover = null;
+            string taskHelper = Path.Combine(work, ShutdownHelper);
+            bool acquiringTask = false;
             try
             {
                 Unpack(incoming);
                 remover = File.ReadAllBytes(Path.Combine(incoming, "Remove-ParityBluetooth.ps1"));
+                File.Copy(Path.Combine(incoming, ShutdownHelper), taskHelper);
                 string next = Path.Combine(incoming, "Parity.Bluetooth.exe");
                 if (!wasInstalled)
                 {
@@ -135,6 +248,8 @@ internal static class BluetoothProvisioning
 
                 if (!File.Exists(DriverExe) && !KeyExists(DriverKey) && !Directory.Exists(DriverFolder))
                 {
+                    // The vendor installer creates or overwrites its machine-wide task without prompting.
+                    ShutdownTask(taskHelper, "CheckAbsent");
                     string driver = Path.Combine(incoming, "USBip-0.9.8.1-x64.exe");
                     try
                     {
@@ -148,6 +263,7 @@ internal static class BluetoothProvisioning
                         {
                             SetFlag("OwnsUsbIp", true);
                             SetFlag("UsbIpNeedsRestart", true);
+                            ShutdownTask(taskHelper, "Record");
                         }
                     }
                     startAfterRestart = true;
@@ -162,6 +278,7 @@ internal static class BluetoothProvisioning
 
                 if (wasInstalled)
                 {
+                    restartPreviousService = PreviousServiceWasActive();
                     Setup.StopParityService();
                     if (Setup.Run(ServiceExe, "--restore-native", false) != 0)
                         throw new IOException("Windows could not take back the Bluetooth adapter. The previous Bluetooth files were retained.");
@@ -170,6 +287,11 @@ internal static class BluetoothProvisioning
                 if (Directory.Exists(Folder)) Directory.Move(Folder, previous);
                 Directory.Move(incoming, Folder);
                 swapped = true;
+                if (TaskReadyToAcquire())
+                {
+                    acquiringTask = true;
+                    ShutdownTask(taskHelper, "Acquire");
+                }
                 int result = Setup.Run(ServiceExe, startAfterRestart ? "--install --no-start" : "--install", false);
                 if (result != 0) throw new IOException("Parity Bluetooth returned setup code " + result + ".");
                 SetFlag("UsbIpNeedsRestart", false);
@@ -181,13 +303,15 @@ internal static class BluetoothProvisioning
                 {
                     if (swapped && Installed && Setup.Run(ServiceExe, "--uninstall", false) != 0)
                         throw new IOException("Restart Windows and rerun Parity Setup to repair Bluetooth.");
+                    if (acquiringTask && !WPodsPresent) ShutdownTask(taskHelper, "Release");
                     if (swapped) DeleteOwnedTree(Folder);
                     if (Directory.Exists(previous))
                     {
                         Directory.Move(previous, Folder);
-                        if (wasInstalled && Setup.Run(ServiceExe, startAfterRestart ? "--install --no-start" : "--install", false) != 0)
+                        if (swapped && wasInstalled && Setup.Run(ServiceExe, startAfterRestart ? "--install --no-start" : "--install", false) != 0)
                             throw new IOException("Restart Windows and rerun Parity Setup to repair Bluetooth.");
                     }
+                    if (!swapped) RestoreServiceBeforeSwap(restartPreviousService);
                     if (!wasInstalled && !Directory.Exists(Folder))
                     {
                         // A retry or uninstall can still remove a driver that was installed before the service failed.
@@ -197,6 +321,7 @@ internal static class BluetoothProvisioning
                         {
                             Directory.CreateDirectory(Folder);
                             File.WriteAllBytes(Path.Combine(Folder, "Remove-ParityBluetooth.ps1"), remover);
+                            File.Copy(taskHelper, Path.Combine(Folder, ShutdownHelper));
                         }
                     }
                 }
@@ -231,5 +356,22 @@ internal static class BluetoothProvisioning
             try { return action(); }
             finally { gate.ReleaseMutex(); }
         }
+    }
+}
+
+internal static class InstalledFileVersion
+{
+    internal static Version Read(string executable)
+    {
+        try
+        {
+            var file = FileVersionInfo.GetVersionInfo(executable);
+            var version = new Version(file.FileMajorPart, file.FileMinorPart, file.FileBuildPart, file.FilePrivatePart);
+            return version.Equals(new Version(0, 0, 0, 0)) ? null : version;
+        }
+        catch (IOException) { return null; }
+        catch (Win32Exception) { return null; }
+        catch (UnauthorizedAccessException) { return null; }
+        catch (SecurityException) { return null; }
     }
 }

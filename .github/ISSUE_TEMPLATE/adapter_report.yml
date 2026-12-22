@@ -5,7 +5,7 @@ body:
     id: setup
     attributes:
       label: AirPods model, Bluetooth adapter, and Windows build
-      description: Include the adapter hardware ID from Device Manager if available.
+      description: Include only the USB model code from Troubleshooting, such as 8087:0032. Leave out serial numbers and device addresses.
     validations:
       required: true
   - type: input
@@ -18,6 +18,6 @@ body:
     id: results
     attributes:
       label: What did you test?
-      description: For example, connect and reconnect, battery readings, listening modes, and the microphone. Share what worked and what failed.
+      description: Include installation, reconnect, battery, listening modes and music after calls. Report each ear separately if something went quiet. Share a reviewed connection report if helpful.
     validations:
       required: true

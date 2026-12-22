@@ -32,7 +32,7 @@ internal sealed class Hotkeys
         "conversation.on", "conversation.off", "hearingAid.on", "hearingAid.off", "mediaAssist.on", "mediaAssist.off",
         "connection.on", "connection.off", "window.toggle",
 #if PAIRSIDE_LIVE
-        "spatial.recenter",
+        "spatial.recenter", "window.quick", "connection.playback",
 #endif
     ];
 

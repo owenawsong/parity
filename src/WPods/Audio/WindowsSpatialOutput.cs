@@ -46,8 +46,10 @@ internal static partial class AudioEndpoints
     internal static async Task<PlaybackChange> UsePairPlaybackAsync(ulong address, string originalOutput,
         Func<bool> stillSelected, CancellationToken ct)
     {
-        var output = await FindPairOutputAsync(address, ct).ConfigureAwait(false);
-        if (output is null) return PlaybackChange.Unavailable;
+        var output = await FindPairOutputAsync(address, ct, requireStereo: true).ConfigureAwait(false);
+        // Pending means discovery missed the endpoint and no write was attempted.
+        // Once a default device write is issued, never ask the caller to retry it.
+        if (output is null) return PlaybackChange.Pending;
         ct.ThrowIfCancellationRequested();
         var policy = (IEndpointPolicy)(object)new PolicyConfigClient();
         try

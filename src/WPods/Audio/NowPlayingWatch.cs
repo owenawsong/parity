@@ -12,12 +12,12 @@ namespace WPods.Audio;
 
 // UI-thread owned. Broker events only schedule work. A change during an async read
 // invalidates its result before it can replace the current song or transport target.
-internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> publish) : IDisposable
+internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> publish, EarMediaTransport earMedia) : IDisposable
 {
     [Flags]
     private enum Change { None = 0, Playback = 1, Metadata = 2, Session = 4, Timeline = 8, ForceTimeline = 16 }
     private sealed record Media(string Id, string TrackId, string Title, string Artist, string App, string? SpatialSource, string? Artwork,
-        bool Playing, bool CanPlayPause, bool CanNext, bool CanPrevious);
+        bool Playing, bool CanPlayPause, bool CanNext, bool CanPrevious, EarMediaTransport.WearPause? WearPause);
 
     private sealed record Track(string Title, string Artist, string Album, string Subtitle, int Number)
     {
@@ -43,7 +43,12 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
     private string _title = "";
     private string _artist = "";
     private string? _art;
+    private CancellationTokenSource? _coverRead;
     private Media? _last;
+    // Only offer to interrupt the exact player whose track was shown when Record was pressed.
+    internal Session? TestPlayer(string trackId) =>
+        !_closed && !_controlling && _last is { Playing: true, CanPlayPause: true } media &&
+        media.Id == _id && media.TrackId == trackId && _trackId == trackId ? _session : null;
     private bool? _unavailable;
     private Change _pending;
     private int _queued;
@@ -52,7 +57,13 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
     private bool _controlling;
     private volatile bool _closed;
 
-    public void Start() => Refresh(Change.Session | Change.Metadata);
+    public void Start()
+    {
+        earMedia.WindowChanged += OnWindowChanged;
+        Refresh(Change.Session | Change.Metadata);
+    }
+
+    private void OnWindowChanged() => Schedule(Change.Playback);
 
     public void Replay()
     {
@@ -87,6 +98,7 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
 
     private void Bind(Session? session)
     {
+        CancelCover();
         if (_session is { } previous)
         {
             Unsubscribe(() => previous.MediaPropertiesChanged -= OnMetadata);
@@ -134,14 +146,13 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         {
             while (_pending != Change.None && !_closed)
             {
-                change = _pending;
+                // Include broker notifications whose UI callback has not run yet.
+                change = _pending | (Change)Interlocked.Exchange(ref _queued, 0);
                 _pending = Change.None;
-                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-                timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                var ct = timeout.Token;
                 if (_manager is null)
                 {
-                    var manager = await Manager.RequestAsync().AsTask(ct);
+                    using var timeout = ReadTimeout();
+                    var manager = await Manager.RequestAsync().AsTask(timeout.Token);
                     if (_closed) return;
                     _manager = manager ?? throw new InvalidOperationException("No media manager");
                     _manager.CurrentSessionChanged += OnCurrent;
@@ -160,9 +171,11 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
                 if (_session is not { } session) { Send(null); continue; }
                 if ((change & Change.Metadata) != 0)
                 {
-                    var props = await session.TryGetMediaPropertiesAsync().AsTask(ct);
+                    CancelCover();
+                    using var timeout = ReadTimeout();
+                    var props = await session.TryGetMediaPropertiesAsync().AsTask(timeout.Token);
                     if (_closed) return;
-                    if ((_pending & (Change.Session | Change.Metadata)) != 0)
+                    if (MediaChanged())
                     {
                         _pending |= Change.Metadata;
                         continue;
@@ -178,12 +191,10 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
                     if (props?.Thumbnail is null) _art = null;
                     _title = track.Title;
                     _artist = track.Artist;
-                    PublishSession(session);
                     if (props?.Thumbnail is { } thumbnail)
-                        _art = await CoverAsync(thumbnail, ct);
+                        RefreshCover(thumbnail);
                 }
-                if (_closed) return;
-                if ((_pending & (Change.Session | Change.Metadata)) == 0) PublishSession(session, (change & Change.ForceTimeline) != 0);
+                if (!MediaChanged()) PublishSession(session, (change & Change.ForceTimeline) != 0);
             }
         }
         catch (Exception) when (_closed) { }
@@ -198,6 +209,34 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         finally { _reading = false; }
     }
 
+    private bool MediaChanged() => ((_pending | (Change)Volatile.Read(ref _queued)) & (Change.Session | Change.Metadata)) != 0;
+
+    private CancellationTokenSource ReadTimeout()
+    {
+        var timeout = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+        timeout.CancelAfter(TimeSpan.FromSeconds(5));
+        return timeout;
+    }
+
+    private void CancelCover()
+    {
+        var cover = _coverRead;
+        _coverRead = null;
+        cover?.Cancel();
+    }
+
+    private async void RefreshCover(IRandomAccessStreamReference thumbnail)
+    {
+        using var read = ReadTimeout();
+        _coverRead = read;
+        var art = await AlbumArtworkReader.ReadAsync(stop => CoverAsync(thumbnail, stop), read.Token);
+        if (_closed || _coverRead != read) return;
+        _coverRead = null;
+        if (read.IsCancellationRequested || _art == art) return;
+        _art = art;
+        Schedule(Change.Playback);
+    }
+
     private void PublishSession(Session session, bool forceTimeline = false)
     {
         var info = session.GetPlaybackInfo();
@@ -210,8 +249,11 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         }
         bool playing = info.PlaybackStatus == Playback.Playing;
         var controls = info.Controls;
+        var window = !playing && _track is { } track
+            ? earMedia.WindowFor(session, new(track.Title, track.Artist, track.Album, track.Number))
+            : null;
         Send(new Media(_id, _trackId, _title, _artist, _app, SpatialApp.FromMediaSession(session.SourceAppUserModelId), _art, playing,
-            CanChangePlayback(controls, playing), controls.IsNextEnabled, controls.IsPreviousEnabled));
+            CanChangePlayback(controls, playing), controls.IsNextEnabled, controls.IsPreviousEnabled, window));
         SendTimeline(ReadTimeline(session, info), forceTimeline);
     }
 
@@ -276,6 +318,7 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
                     var max = Math.Min(p.MaxSeekTime.Ticks, p.EndTime.Ticks);
                     if (max <= min) continue;
                     var wanted = checked(p.StartTime.Ticks + request.PositionMs * TimeSpan.TicksPerMillisecond);
+                    earMedia.ManualAction();
                     await current.TryChangePlaybackPositionAsync(Math.Clamp(wanted, min, max)).AsTask(timeout.Token);
                 }
                 catch (Exception) { /* The session can close, reject the seek or time out. */ }
@@ -303,6 +346,7 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         try
         {
             if (!SameSession(_manager?.GetCurrentSession(), session)) return;
+            if (name is "pause" or "play" or "next" or "previous") earMedia.ManualAction();
             var info = session.GetPlaybackInfo();
             var controls = info.Controls;
             var operation = name switch
@@ -329,9 +373,11 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         // file, stream and original resolution never leave the host.
         try
         {
-            using var input = await reference.OpenReadAsync().AsTask(ct);
+            using var input = await reference.OpenReadAsync();
+            ct.ThrowIfCancellationRequested();
             if (input.Size is 0 or > 8 * 1024 * 1024) return null;
-            var decoder = await BitmapDecoder.CreateAsync(input).AsTask(ct);
+            var decoder = await BitmapDecoder.CreateAsync(input);
+            ct.ThrowIfCancellationRequested();
             if (decoder.PixelWidth == 0 || decoder.PixelHeight == 0 ||
                 (ulong)decoder.PixelWidth * decoder.PixelHeight > 40_000_000UL) return null;
             double scale = Math.Min(1d, 180d / Math.Max(decoder.PixelWidth, decoder.PixelHeight));
@@ -339,15 +385,18 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
             uint height = Math.Max(1u, (uint)Math.Round(decoder.PixelHeight * scale));
             var transform = new BitmapTransform { ScaledWidth = width, ScaledHeight = height };
             var pixels = await decoder.GetPixelDataAsync(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, transform,
-                ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb).AsTask(ct);
+                ExifOrientationMode.IgnoreExifOrientation, ColorManagementMode.ColorManageToSRgb);
+            ct.ThrowIfCancellationRequested();
             using var output = new InMemoryRandomAccessStream();
-            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, output).AsTask(ct);
+            var encoder = await BitmapEncoder.CreateAsync(BitmapEncoder.PngEncoderId, output);
+            ct.ThrowIfCancellationRequested();
             encoder.SetPixelData(BitmapPixelFormat.Bgra8, BitmapAlphaMode.Straight, width, height, 96, 96, pixels.DetachPixelData());
-            await encoder.FlushAsync().AsTask(ct);
+            await encoder.FlushAsync();
+            ct.ThrowIfCancellationRequested();
             using var stream = output.GetInputStreamAt(0);
             using var reader = new DataReader(stream);
             uint length = checked((uint)output.Size);
-            if (await reader.LoadAsync(length).AsTask(ct) != length) return null;
+            if (await reader.LoadAsync(length) != length || ct.IsCancellationRequested) return null;
             byte[] png = new byte[length];
             reader.ReadBytes(png);
             return "data:image/png;base64," + Convert.ToBase64String(png);
@@ -362,7 +411,7 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
         try { await Task.Delay(TimeSpan.FromSeconds(15), _lifetime.Token); }
         catch (OperationCanceledException) { return; }
         finally { _retrying = false; }
-        if (!_closed && _unavailable == true) Start();
+        if (!_closed && _unavailable == true) Refresh(Change.Session | Change.Metadata);
     }
 
     private void Detach()
@@ -383,6 +432,7 @@ internal sealed class NowPlayingWatch(SynchronizationContext ui, Action<string> 
     public void Dispose()
     {
         _closed = true;
+        earMedia.WindowChanged -= OnWindowChanged;
         _lifetime.Cancel();
         Detach();
         _lifetime.Dispose();

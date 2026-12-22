@@ -25,7 +25,7 @@ internal static partial class AudioEndpoints
                     {
                         if (input.GetId(out string id) < 0) continue;
                         string? name = null;
-                        VisitAudioSessions(input, activeOnly: true, (app, image, _) =>
+                        VisitAudioSessions(input, activeOnly: true, (app, image, _, _) =>
                         {
                             string display = CaptureAppName(image, app);
                             if (display.Length == 0) return;

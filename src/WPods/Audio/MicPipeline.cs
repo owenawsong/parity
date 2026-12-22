@@ -141,6 +141,7 @@ public sealed class MicPipeline
     private bool _keepOn;
     // The AirPods' latest audio state report has their mic streaming.
     private bool _micOn;
+    private MicStereoTransition _stereoTransition;
     private bool _shuttingDown;
     private TaskCompletionSource<bool>? _micOff;
     // Hands-Free has the AirPods mic during call audio (seen by the service or reported in 0x0E) or while an app records
@@ -216,9 +217,13 @@ public sealed class MicPipeline
 
     public bool Capturing => _capturing;
 
-    internal bool WaitingForMicRelease
+    internal MicSampleRelease GetSampleRelease(AapSession? pair)
     {
-        get { lock (_lock) return _micOn && !_capturing && !_keepOn && !_directListener; }
+        lock (_lock)
+        {
+            if (_session is null || pair != _session || _keepOn || _directListener) return default;
+            return new(_capturing, _micOn, _stereoTransition.Pending(Environment.TickCount64));
+        }
     }
 
     /// <summary>Call audio on the attached pair, or, while capturing, an app recording from its Hands-Free mic.</summary>
@@ -299,6 +304,7 @@ public sealed class MicPipeline
             _startFailed = false;
             _noAudio = false;
             _micOn = false;
+            _stereoTransition = default;
             ResetHandsFreeLocked();
             HostSettings settings = _settings.Get(session.Address);
             _mode = settings.MicMode;
@@ -432,6 +438,11 @@ public sealed class MicPipeline
                 HoldLocked("Hands-Free enabled");
             }
             _disableHandsFree = settings.DisableHandsFree;
+            if (_disableHandsFree && _reportedCallAudio)
+            {
+                _reportedCallAudio = false;
+                SetHandsFreeLocked(_linkCallAudio, _handsFreeMic, "Hands-Free disabled");
+            }
             if (_keepOn != settings.LowLatencyMic)
             {
                 _keepOn = settings.LowLatencyMic;
@@ -609,10 +620,16 @@ public sealed class MicPipeline
         // Audio state: 04 00 04 00 0E 00, source address (6 bytes, zero when none), state bits.
         if (packet.Length == 13 && packet[0] == 0x04 && packet[2] == 0x04 && packet[4] == 0x0E)
         {
-            bool callAudio = (packet[12] & 0x01) != 0;
             lock (_lock)
             {
+                // A Pro 3 can leave this bit set after one bud is removed. An
+                // actual call link and an active Windows mic are tracked separately.
+                bool callAudio = (packet[12] & 0x01) != 0 && !_disableHandsFree;
+                bool previousMic = _micOn;
+                _stereoTransition.Observe(previousMic, packet[12], Environment.TickCount64);
                 _micOn = (packet[12] & 0x20) != 0;
+                if (_session is { } pair && previousMic != _micOn)
+                    _connections.Timeline.Record(pair.Address, _micOn ? ConnectionEvent.MicOn : ConnectionEvent.MicOff);
                 if (!_micOn) _micOff?.TrySetResult(true);
                 if (_micOn && _startSent && !_started)
                 {
@@ -1138,14 +1155,16 @@ public sealed class MicPipeline
         _noAudio = false;
         _timer.Change(Timeout.Infinite, Timeout.Infinite);
         Log.Info("mic", $"STOP sent to {Mac.Format(session.Address)} ({reason})");
+        _connections.Timeline.Record(session.Address, ConnectionEvent.MicStop);
         return WriteStopAsync(session, ct);
     }
 
-    private static async Task WriteStopAsync(AapSession session, CancellationToken ct)
+    private async Task WriteStopAsync(AapSession session, CancellationToken ct)
     {
         if (!await session.WriteAsync(StopMicrophone, ct).ConfigureAwait(false))
         {
             Log.Warn("mic", "STOP write failed");
+            _connections.Timeline.Record(session.Address, ConnectionEvent.MicFailed);
         }
     }
 

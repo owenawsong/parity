@@ -1,0 +1,105 @@
+/* Visibility and processing are independent: a hidden mode keeps its model. */
+.wp-mic-tools .wp-mic-models {
+  container: mic-modes / inline-size;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0;
+  padding-block: 12px 8px;
+}
+.wp-mic-models > p {
+  margin: 0 0 8px;
+  font: 400 13px/1.45 var(--font-text);
+  color: var(--text-secondary);
+}
+.wp-mode-pair {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  column-gap: 8px;
+  padding-block: 4px;
+}
+.wp-mode-pair + .wp-mode-pair { border-block-start: 1px solid var(--separator); }
+.wp-mode-pair > .wp-choice,
+.wp-mode-model {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-block-size: 40px;
+  min-inline-size: 0;
+  border: 0;
+  border-radius: 8px;
+  padding: 4px;
+  background-color: transparent;
+  cursor: pointer;
+}
+.wp-mode-pair > .wp-choice { flex-direction: row-reverse; }
+.wp-mode-pair .wp-row__title { font: 550 14px/1.4 var(--font-text); overflow-wrap: anywhere; }
+.wp-mode-pair > .wp-choice[aria-current] .wp-row__title { color: var(--accent-text); }
+.wp-mode-pair > .wp-choice[aria-checked='false'] .wp-row__title { color: var(--text-secondary); }
+.wp-mode-pair > .wp-choice .wp-row__check {
+  visibility: visible;
+  flex: none;
+  width: 18px;
+  height: 18px;
+  padding: 1px;
+  border-radius: 50%;
+  border: 1px solid var(--border-strong);
+  stroke: transparent;
+}
+.wp-mode-pair > .wp-choice[aria-checked='true'] .wp-row__check {
+  border-color: var(--accent);
+  background: var(--accent);
+  stroke: var(--on-accent);
+  stroke-width: 2;
+}
+.wp-mode-pair > .wp-choice:disabled .wp-row__check {
+  background: transparent;
+  border-color: var(--border-strong);
+  stroke: var(--text-secondary);
+}
+.wp-mode-model {
+  justify-content: flex-end;
+  text-align: end;
+  font: 500 13px/1.4 var(--font-text);
+  color: var(--text-secondary);
+}
+.wp-mode-model span { min-inline-size: 0; overflow-wrap: anywhere; unicode-bidi: isolate; }
+.wp-mode-model svg { flex: none; inline-size: 16px; block-size: 16px; }
+.wp-mode-model[aria-expanded='true'] { color: var(--accent-text); }
+.wp-mode-model[aria-expanded='true'] svg { rotate: 180deg; }
+.wp-mode-pair > .wp-list { grid-column: 1 / -1; margin-block: 4px; margin-inline-start: 24px; }
+.wp-mode-pair .wp-list .wp-choice { padding: 8px; gap: 8px; border-radius: 8px; }
+.wp-mode-pair .wp-list .wp-choice::before { content: none; }
+.wp-mode-pair .wp-list .wp-choice .wp-row__title { font-size: 13px; }
+.wp-mode-pair .wp-list .wp-choice[aria-checked='true'] { background: var(--surface-card); }
+.wp-mode-pair .wp-list .wp-choice[aria-checked='true'] .wp-row__title { color: var(--accent-text); }
+.wp-mode-pair .wp-row__desc { font-size: 12px; overflow-wrap: anywhere; }
+.wp-mode-pair .wp-meter__bar:not(.is-on) { background: var(--fill-control); }
+.wp-mode-pair button:enabled:hover { background-color: var(--fill-control-hover); }
+.wp-mode-pair button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+@container mic-modes (max-width: 350px) {
+  .wp-mode-pair { grid-template-columns: minmax(0, 1fr); }
+  .wp-mode-pair > .wp-choice { min-block-size: 36px; }
+  .wp-mode-model {
+    min-block-size: 32px;
+    margin-inline-start: 26px;
+    justify-content: space-between;
+    text-align: start;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wp-mode-model svg { transition: rotate var(--dur-base) var(--ease-standard); }
+  .wp-mode-pair button { transition: background-color var(--dur-fast) var(--ease-standard); }
+}
+@media (forced-colors: active) {
+  .wp-mode-pair .wp-meter__bar { forced-color-adjust: none; border: 1px solid CanvasText; }
+  .wp-mode-pair .wp-meter__bar.is-on { background: CanvasText; }
+  .wp-mode-pair .wp-meter__bar:not(.is-on) { background: Canvas; }
+  .wp-mode-pair > .wp-choice .wp-row__check { forced-color-adjust: none; border-color: ButtonText; }
+  .wp-mode-pair > .wp-choice[aria-checked='true'] .wp-row__check {
+    background: Highlight;
+    border-color: Highlight;
+    stroke: HighlightText;
+  }
+  .wp-mode-pair > .wp-choice:disabled .wp-row__check { background: GrayText; border-color: GrayText; stroke: Canvas; }
+  .wp-mode-pair .wp-list .wp-choice[aria-checked='true'] { outline: 1px solid Highlight; outline-offset: -1px; }
+}

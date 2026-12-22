@@ -44,31 +44,39 @@ export const popupAssets = async (buildDir, urlFor) => {
   return Object.fromEntries(entries);
 };
 
-export async function bundledHardware(dir, urlFor) {
-  const parts = { left: 'left', right: 'right', case: 'case', caseCharging: 'case-charging', caseOpen: 'case-open' };
-  return Object.fromEntries(await Promise.all(Object.entries(parts).map(async ([part, name]) => [
-    part, await urlFor(path.join(dir, `${name}.webp`), 'poster', `parity-pro3-${name}.webp`),
-  ])));
+const models = [
+  'AirPods 1', 'AirPods 2', 'AirPods 3', 'AirPods 4', 'AirPods 4 (ANC)', 'AirPods 5',
+  'AirPods Pro 1', 'AirPods Pro 2', 'AirPods Max', 'AirPods Max 1', 'AirPods Max 2', 'AirPods Pro 3',
+];
+
+// Keep the model selector usable in source-only builds. Finishes belong to
+// localHardware, not the list of devices a user can select.
+export function modelArtwork(art) {
+  return Object.fromEntries(models.map(model => [
+    model, art?.localHardware[model === 'AirPods Max' ? 'AirPods Max 1' : model] ?? {},
+  ]));
 }
 
-export async function bundledModels(assetRoot, urlFor) {
-  const families = {
-    classic: ['AirPods 1', 'AirPods 2'],
-    airpods3: ['AirPods 3'],
-    airpods4: ['AirPods 4', 'AirPods 4 (ANC)', 'AirPods 5'],
-    pro1: ['AirPods Pro 1'],
-    pro2: ['AirPods Pro 2'],
-    max: ['AirPods Max', 'AirPods Max 1', 'AirPods Max 2'],
-  };
-  const results = await Promise.all(Object.entries(families).map(async ([family, models]) => {
-    const parts = family === 'max' ? { headphone: 'headphone' } :
-      { left: 'left', right: 'right', case: 'case', ...(family === 'classic' ? {} : { caseCharging: 'case-charging' }) };
-    const art = Object.fromEntries(await Promise.all(Object.entries(parts).map(async ([part, file]) => [
-      part, await urlFor(path.join(assetRoot, family, `${file}.webp`), 'poster', `${family}-${file}.webp`),
-    ])));
-    return models.map(model => [model, art]);
-  }));
-  return Object.fromEntries(results.flat());
+const finishes = ['blue', 'green', 'midnight', 'orange', 'pink', 'purple', 'sky-blue', 'space-gray'];
+
+export function validateCatalog(art, popups) {
+  const keys = [...models.filter(model => model !== 'AirPods Max'), ...finishes.map(color => 'max:' + color)];
+  for (const key of keys) {
+    const headphones = key.startsWith('AirPods Max') || key.startsWith('max:');
+    const parts = headphones ? ['headphone'] : ['case', 'left', 'right'];
+    const charging = !headphones && key !== 'AirPods 1';
+    if (charging) parts.push('caseCharging');
+    const hardware = art.localHardware[key];
+    const waiting = art.waiting[key];
+    const popup = popups[key];
+    if (parts.some(part => !hardware?.[part]) ||
+        !waiting?.intro || !waiting.loop || !waiting.poster ||
+        (!headphones && !art.connections[key]) ||
+        !popup?.standard?.poster || !popup.standard.video ||
+        (charging && (!popup.charging?.poster || !popup.charging.video))) {
+      throw new Error(`Incomplete Apple artwork for ${key}. Prepare the catalog as described in docs/local-artwork.md.`);
+    }
+  }
 }
 
 export const appArtwork = async (buildDir, urlFor) => {
@@ -128,5 +136,8 @@ export const appArtwork = async (buildDir, urlFor) => {
     if (entry.art.headphone) delete connectionMap[model];
     else if (entry.success) connectionMap[model] = await resolve(entry.success, 'video');
   }));
-  return { hardware: Object.fromEntries(hardware), connections: connectionMap, waiting: waitingMap, localHardware };
+  const pro3Art = localHardware['AirPods Pro 3'];
+  const openCase = waitingMap['AirPods Pro 3']?.poster;
+  if (openCase) pro3Art.caseOpen = openCase;
+  return { hardware: pro3Art, connections: connectionMap, waiting: waitingMap, localHardware };
 };

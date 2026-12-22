@@ -14,6 +14,7 @@
 
 @import './overview-dashboard.css';
 @import './microphone.css';
+@import './mic-modes.css';
 @import './controls-refresh.css';
 @import './hotkeys-refresh.css';
 @import './sound-refresh.css';
@@ -28,3 +29,6 @@
 @import './battery-history.css';
 @import './pickers.css';
 @import './owner-preview.css';
+@import './studio.css';
+@import './tray21.css';
+@import './welcome22.css';

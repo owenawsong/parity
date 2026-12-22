@@ -5,23 +5,33 @@
   </picture>
 </h1>
 
-**Control your AirPods from the Windows tray.** Switch listening modes, see what’s charged, and pick up what you were playing. Open the full app for on-device EQ, head-tracked spatial audio, microphone setup, and live heart rate on AirPods Pro 3.
+**AirPods controls in the Windows tray.** Check each battery, switch listening modes and control your music in one place. Open Sound to tune compatible AirPods, or pick a laptop mic for calls while your music stays on your earbuds.
 
-[Get the Windows preview](https://github.com/owenawsong/parity/releases) · [Install](#install) · [See what works with your AirPods](#compatibility) · [Build from source](docs/development.md)
+**[Try the interactive preview](https://owenawsong.github.io/parity/)** · [Check my setup](#install) · [Windows releases](https://github.com/owenawsong/parity/releases) · [Get help](docs/help.md)
 
-**One Parity installer.** Full AirPods controls use Parity’s bundled Bluetooth service and a signed [USB/IP driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1). Secure Boot and Windows Test Mode settings stay as configured.
+Free and open source for **Windows 11 x64**. The browser preview runs the 0.33 interface with sample data and no audio. It never connects to your devices. Check the tag in Releases before installing, as older builds differ from the tour.
+
+> **Before installing** · Setup is unsigned. Full controls need a compatible USB Bluetooth radio, administrator approval and the bundled service and [USB/IP driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1). Bluetooth devices may briefly disconnect. [Check your adapter](https://owenawsong.github.io/parity/#models) or [read the setup guide](docs/bluetooth-compatibility.md).
+
+<p align="center">
+  <a href="https://owenawsong.github.io/parity/?demo=home#experience"><img src="docs/media/overview-033.png" alt="Overview with three battery readings, Adaptive selected and Cry for Me playing in Spotify" width="55%"></a>
+  &nbsp;
+  <a href="https://owenawsong.github.io/parity/?demo=tray#experience"><img src="docs/media/tray-033.png" alt="Quick controls showing the earbuds, case, listening modes, spatial audio and volume" width="36%"></a>
+</p>
+
+<p align="center"><a href="https://owenawsong.github.io/parity/?demo=tray#experience">Try Quick controls</a> · <a href="https://owenawsong.github.io/parity/?demo=audioMotion#experience">Adjust the EQ</a> · <a href="https://owenawsong.github.io/parity/?demo=micSetup#experience">Choose a call mic</a></p>
 
 ## From the case to the tray
 
-Open a recognized case near your PC and choose **Connect**. For a paired set you use every day, enable **Connect when nearby** to skip that step. The compact tray view is there when all you need is a battery check or a quick mode change.
+Open a recognized case near your PC and choose **Connect**. For a paired set you use every day, enable **Connect when nearby** to skip that step.
 
-[![Parity’s Overview with rendered AirPods, live case and earbud readings, Adaptive Audio, and Cry for Me by Magdalena Bay playing in Spotify.](docs/media/overview-wide.webp)](docs/media/overview.webp)
+**Quick controls** lets you check batteries, change listening modes, skip a song or recenter Head Tracked audio from the Windows tray. When this pair is the Windows output, you can also adjust volume and mute. Press **Ctrl+,** in the tray to choose which controls appear or assign a keyboard shortcut to open it.
 
 Control playback from Overview, including seeking when the player supports it, or switch between the listening modes your AirPods expose. Pick Adaptive on a supported pair to adjust its balance between transparency and cancellation.
 
 | In Overview | What you can do |
 | --- | --- |
-| **Battery** | See the left and right earbuds separately, with the case alongside. Open a reading for its charge history or set a one-time charge alert. |
+| **Battery** | Open a reading for charge history and estimated time remaining. Set a one-time alert for one battery or for when **both earbuds** reach 80%, 90% or 100%. |
 | **Case status** | See a fresh reading while the case is reporting. When it goes quiet, Parity keeps the last reading with its age. |
 | **Now Playing** | See the track, artwork, and player, then play, pause, skip, or seek when the Windows media session supports it. |
 | **Connection history** | Check time connected today and see how much you used this pair over the past week. |
@@ -30,19 +40,25 @@ Control playback from Overview, including seeking when the player supports it, o
 
 **On-device EQ.** The Recommended setting lets the earbuds manage their own tuning. Switch to Custom on compatible firmware to adjust bass, midrange, and treble. Parity sends the changes to your AirPods so you can hear them while you adjust.
 
-**Spatial Audio on Windows.** Adjust the virtual speakers’ angle and level, see which way you’re facing, or use Recenter to set forward again.
+**Spatial Audio on Windows.** Open **Sound → Spatial Audio → Speaker setup** to set the distance between the virtual speakers and choose how much room you hear around them. Try **Subtle** for a close vocal or **Spacious** for stronger side and rear reflections. Choose **Match Stereo** to compare the effect at a similar loudness.
 
 | Mode | What it does |
 | --- | --- |
 | **Stereo** | Uses the normal left and right output. |
-| **Fixed** | Uses Parity’s binaural renderer with the virtual speakers in a fixed position relative to you. |
-| **Head Tracked** | Uses the same renderer and adjusts the direction as you move your head. |
+| **Fixed** | The speakers and room stay in the same position relative to your ears. |
+| **Head Tracked** | The speakers and reflections stay anchored as you turn. Use **Recenter** to set forward again. |
 
 Parity renders spatial audio on the PC. Live Windows playback needs a compatible audio route. **Audio routing** shows which applications are going through Parity, and **Sound Check** can play a directional sample or a local audio file before you change the Windows route. [Windows audio validation](docs/windows-audio-validation.md)
 
 **Follow playback.** Save Spatial Audio and PC EQ settings for an app under **Audio routing**, then enable **Follow playback** for your AirPods. Parity applies the saved settings when Windows identifies a single active player on the pair. Overview shows the active setup and lets you pause automatic switching.
 
+**Try the room.** In **Sound → Spatial Audio → Sound check**, choose **7.1 speaker tour** and press **Play**. Follow the taps clockwise from the center speaker, then listen for the bass pulse. Switch modes while it plays. The tour and supported multichannel WAV files use separate speaker channels inside Sound check. Ordinary stereo music keeps its two source channels.
+
 ## Calls and physical controls
+
+**Use a separate mic for calls.** In 0.33, go to **Microphone → Windows calls and playback → Use another mic for calls**. Pick a laptop or USB mic. Parity changes the Windows communications input and keeps your playback output. Apps that choose their own input need the same selection inside the app.
+
+**Testing with music playing.** The Microphone page shows which apps are already using the selected input. If the music changes when a recording ends, try **Pause music while recording**. Parity checks that the same track, player, AirPods and output are still available before resuming. The switch starts off.
 
 **Check the input before a call.** See the AirPods input level, record a sample, and listen back. Check the separate Windows call default and select the AirPods for apps that follow it. Choose the microphone side, switch between Standard, Voice Isolation, and Wide Spectrum, and choose a processing model. With a compatible pair and route, stereo playback can continue while the AirPods mic is in use.
 
@@ -65,15 +81,17 @@ On AirPods Pro 3, start a recording to see your heart rate as it changes. Adjust
 
 ## Install
 
-The private beta targets **Windows 11 on x64**. Windows 10 compatibility is pending verification and depends on the [supported .NET 10 Windows versions](https://learn.microsoft.com/en-us/dotnet/core/install/windows#supported-versions).
+The beta targets **Windows 11 on x64**. Check the release tag and [0.33 testing notes](docs/release-0.33.md) first. A channel can still go quiet after microphone use on some setups. [How to recover and report it](docs/help.md#one-ear-went-quiet-after-a-call).
 
-1. Download **Parity Setup** from the [current prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.7). The release includes a SHA-256 checksum. Setup is unsigned. Quit Parity from the tray before updating.
-2. Select **Desktop and AirPods controls** for listening modes, EQ, and other earbud settings. This installs a background Bluetooth service and may briefly interrupt Bluetooth devices. Windows asks for administrator approval. Choose **Desktop only** to use the existing Windows Bluetooth setup.
+1. Download **Parity Setup** and its SHA-256 checksum from [Releases](https://github.com/owenawsong/parity/releases). [Verify the file](docs/help.md#check-the-installer). Quit Parity from the tray before updating.
+2. Keep **Desktop app only** to pair and play through Windows. For battery readings, listening modes and AirPods EQ, select **Desktop app and AirPods controls**. This option installs a Bluetooth service and uses a signed USB/IP driver. It needs administrator approval and can temporarily disconnect Bluetooth devices. [Check your adapter](docs/bluetooth-compatibility.md) first.
 3. Restart Windows if Setup asks, then pair your AirPods in Windows and open **Parity** from Start.
 
-If WPods already manages Bluetooth, remove it through **Installed apps** before enabling Parity’s full controls. Parity Setup never starts a WPods install.
+One installer includes Parity’s Bluetooth service and a separately signed USB/IP driver. If needed, Setup downloads .NET 10 Desktop and WebView2 from Microsoft. Secure Boot and Windows Test Mode can stay as configured. If WPods already manages Bluetooth and you decide to switch, uninstall it through **Installed apps** first. Confirm Windows Bluetooth works before enabling Parity’s service.
 
-To remove Parity, use **Installed apps** in Windows Settings. Parity requests administrator approval to restore the Bluetooth adapter if its service was installed. It keeps your preferences and asks before removing a USB/IP driver it installed. [Private beta checklist](docs/private-beta.md)
+In version 0.33, open **Settings → About & legal → Check for updates** to check for a newer release. Pick **Include previews** for beta builds. Downloads and installation stay in your hands.
+
+To remove Parity, use **Installed apps** in Windows Settings. Starting with 0.33.1, the uninstaller asks separately about shared Bluetooth controls. Choose **No** to leave them available to other accounts or **Yes** to request administrator approval to restore Windows Bluetooth for everyone. Parity keeps your preferences. [Removal guide](docs/help.md#remove-parity) · [Beta checklist](docs/private-beta.md)
 
 ## Compatibility
 
@@ -90,7 +108,7 @@ To remove Parity, use **Installed apps** in Windows Settings. Parity requests ad
 
 **Why does the case sometimes show an older charge?** Some cases stop reporting while closed. Opening the lid or placing an earbud in the case can provide a new reading. Parity labels an older reading with the time since it last received one.
 
-**Can I use Spatial Audio with any player?** The whole-PC and per-app routes depend on the endpoints Windows exposes. In Audio routing, check for **Through Parity** next to the player you want to hear. Sound Check is available for an independent test.
+**Why does one app still sound like stereo?** With **Windows playback** selected, an app can send audio directly to the AirPods even while other apps play through Parity. Open **Sound → Spatial Audio → Audio routing** and look for **Through Parity** beside your player. If the player uses a separate output, choose **Open volume mixer** and set that app’s output to **Default**. You can keep whole-PC processing enabled.
 
 **Can I use the microphone and keep listening in stereo?** On supported hardware, the Parity Bluetooth service can expose an AirPods microphone alongside stereo playback. The Microphone page lets you check what Parity sees and what Windows is using for calls.
 
@@ -99,6 +117,7 @@ To remove Parity, use **Installed apps** in Windows Settings. Parity requests ad
 ## Development and credits
 
 - [Build Parity, preview the UI, and run checks](docs/development.md)
+- [Build the interactive tour and verify its behavior](tools/launch/README.md)
 - [Read the Windows audio validation notes](docs/windows-audio-validation.md)
 - [Report a problem or share a hardware result](https://github.com/owenawsong/parity/issues/new/choose)
 

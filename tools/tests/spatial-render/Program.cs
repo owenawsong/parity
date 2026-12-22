@@ -2,12 +2,48 @@ using System.Diagnostics;
 using System.Runtime.InteropServices;
 using WPods.Audio;
 
+// Rebuild the file audition filters after changes to the live Fixed renderer:
+// dotnet run --project tools/tests/spatial-render -c Release -- --export-fixed ui/src/assets/fixed-room.bin
+static void WriteFixedResponses(Stream file)
+{
+    foreach (string immersion in new[] { "subtle", "natural", "spacious" })
+    foreach (int angle in new[] { 20, 30, 55 })
+    {
+        for (int channel = 0; channel < 2; channel++)
+        {
+            var filter = new SpatialStereo(fixedRoom: true);
+            filter.SetSpeakerAngle(angle);
+            filter.SetImmersion(immersion);
+            filter.SetLevel("matched");
+            filter.ResumeFromBypass();
+            var impulse = new float[2048 * 2];
+            impulse[channel] = .25f;
+            Render(filter, impulse);
+            for (int i = 0; i < impulse.Length; i++) impulse[i] *= 4;
+            file.Write(MemoryMarshal.AsBytes(impulse.AsSpan()));
+        }
+    }
+}
+
+if (args is ["--export-fixed", var kernelPath])
+{
+    using var file = File.Create(kernelPath);
+    WriteFixedResponses(file);
+    return;
+}
+
 if (args.Contains("--cold-start"))
 {
     var load = Stopwatch.StartNew();
     var renderer = new SpatialStereo();
     renderer.Process(new byte[512]);
     Console.WriteLine(load.Elapsed.TotalMilliseconds.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
+    return;
+}
+
+if (args is ["--benchmark"])
+{
+    TrackingChecks.Benchmark();
     return;
 }
 
@@ -64,9 +100,10 @@ static void Require(bool ok, string reason)
 static void Render(SpatialStereo dsp, float[] samples) =>
     dsp.Process(MemoryMarshal.AsBytes(samples.AsSpan()));
 
-static float[] Impulse(double yaw, double pitch = 0, bool mono = true, double roll = 0)
+static float[] Impulse(double yaw, double pitch = 0, bool mono = true, double roll = 0, bool fixedRoom = false, string immersion = "natural")
 {
-    var dsp = new SpatialStereo();
+    var dsp = new SpatialStereo(fixedRoom);
+    dsp.SetImmersion(immersion);
     dsp.Pose(yaw, pitch, roll);
     Render(dsp, new float[24_576]);
     var impulse = new float[4096];
@@ -99,6 +136,21 @@ static double Difference(float[] a, float[] b)
 }
 
 var front = Impulse(0);
+Require(Difference(Impulse(0, fixedRoom: true), front) < 1e-6, "Mode change altered a centered stage.");
+Require(Difference(Impulse(90, 20, fixedRoom: true), front) < 1e-6, "Fixed should ignore motion.");
+var turn = Impulse(90);
+Require(Difference(turn[674..1320], front[674..1320]) > .3 && Difference(turn[1338..], front[1338..]) > .3,
+    "Both the wall and rear arrivals must follow the room as the listener turns.");
+foreach (var (setting, strength) in new[] { ("subtle", .4f), ("spacious", 1.6f) })
+{
+    var room = Impulse(0, immersion: setting);
+    Require(Difference(room[..640], front[..640]) < .0001, "Centered dialogue changed with immersion.");
+    // Subtract the identical direct bass tail at both ears.
+    static float[] Reflections(float[] signal) =>
+        Enumerable.Range(340, 560).Select(i => signal[2*i] - signal[2*i+1]).ToArray();
+    Require(Difference(Reflections(room), Reflections(front).Select(v => v * strength).ToArray()) < .001,
+        $"Unexpected reflection strength at {setting}.");
+}
 var widthRenderer = new SpatialStereo();
 float[] SpacedImpulse(int angle)
 {
@@ -120,6 +172,24 @@ Require(Difference(Impulse(0, 40), front) > .15, "Looking up should change the i
 Require(Balance(Impulse(65)) > 3 && Balance(Impulse(-65)) < -3, "A right turn should bring the front stage toward the left ear.");
 Require(Balance(Impulse(0, mono: false)) > 3, "Left source should be strongest on the left.");
 Require(Balance(Impulse(180, mono: false)) < -3, "The same source should be strongest on the right after a half turn.");
+foreach (int angle in new[] { 45, 90, 135, 225, 270, 315 })
+{
+    double balance = Balance(Impulse(angle));
+    Require(angle < 180 ? balance > 1 : balance < -1, $"Screen center moved to the wrong side at {angle}°.");
+    Require(Difference(Impulse(angle - 360), Impulse(angle)) < .001, "Wrapped headings must render identically.");
+}
+
+// Place the left speaker directly underneath. A fraction of a degree across
+// this pole changes its nominal bearing by 180°, but should barely change sound.
+var below = Impulse(-30, 90, mono: false);
+double poleStep = Math.Max(
+    Difference(Impulse(-30.1, 90, mono: false), Impulse(-29.9, 90, mono: false)),
+    Difference(Impulse(-30, 89.9, mono: false), Impulse(-30, 90.1, mono: false)));
+// Only the direct source is at the pole. The wall arrivals after 337 frames are off-axis.
+Require(Math.Abs(Balance(below[..640])) < .01 && poleStep < .1, "A speaker passing directly under the listener must stay centered and continuous.");
+Require(Difference(Impulse(-30, 39.99, mono: false), Impulse(-30, 40.01, mono: false)) < .01,
+    "The bottom edge of the measured grid must stay continuous.");
+Console.WriteLine($"Lower pole, 0.2° crossing: {poleStep:P2} maximum relative impulse change.");
 // Bass in a centered mix should retain its level through the spatializer.
 var bass = new float[24_000];
 for (int i = 0; i < bass.Length; i += 2)
@@ -140,6 +210,17 @@ foreach (var dsp in new[] { tracked, held })
 var noise = new float[8192];
 var rng = new Random(25);
 for (int i = 0; i < noise.Length; i++) noise[i] = (rng.NextSingle() - .5f) * .4f;
+var faulty = (float[])noise.Clone();
+var repaired = (float[])noise.Clone();
+faulty[16] = float.NaN;
+faulty[17] = float.PositiveInfinity;
+faulty[18] = float.MinValue;
+faulty[19] = float.NegativeInfinity;
+repaired.AsSpan(16, 4).Clear();
+Render(new SpatialStereo(), faulty);
+Render(new SpatialStereo(), repaired);
+Require(faulty.All(float.IsFinite) && faulty.SequenceEqual(repaired),
+    "Corrupt loopback samples contaminated the filter or loudness history.");
 var moving = (float[])noise.Clone();
 var stationary = (float[])noise.Clone();
 tracked.Pose(-179);
@@ -172,7 +253,10 @@ var clean = Impulse(20, 15);
 float trim = resume.Max() / clean.Max();
 Require(trim is >= .39f and <= 2.51f, "Resume gain must stay bounded.");
 for (int i = 0; i < clean.Length; i++) clean[i] *= trim;
-Require(Difference(resume, clean) < .0001, "Resume must use the latest pose and a clean history.");
+// After 20 ms the matcher starts moving toward its learned trim, which is
+// intentionally different for this previously overloaded stream.
+Require(Difference(resume[..1920], clean[..1920]) < .0001, "Resume must use the latest pose and a clean history.");
+Require(Difference(resume[1920..], clean[1920..]) < .05, "The late room tail changed abruptly on resume.");
 
 var timer = Stopwatch.StartNew();
 var block = new float[960];
@@ -189,7 +273,23 @@ Require(allocated == 0, "Rendering allocated during a full turn.");
 Console.WriteLine($"PASS. Rear 179/-179 balance difference {rearStep:F2} dB. " +
     $"Moving full-turn benchmark: {timer.Elapsed.TotalMilliseconds:F1} ms for 5 s, {allocated} B allocated.");
 
+TrackingChecks.Run();
 LoudnessChecks.Run();
+
+// The app and Web Audio audition must stay in sync. Allow different SIMD
+// widths and FMA rounding across release machines.
+using (var expected = typeof(LoudnessChecks).Assembly.GetManifestResourceStream("Parity.FixedRoom"))
+using (var actual = new MemoryStream())
+{
+    WriteFixedResponses(actual);
+    Require(expected?.Length == actual.Length, "Regenerate the Fixed room responses with --export-fixed.");
+    var data = new byte[actual.Length];
+    expected!.ReadExactly(data);
+    var snapshot = MemoryMarshal.Cast<byte, float>(data.AsSpan()).ToArray();
+    var rendered = MemoryMarshal.Cast<byte, float>(actual.ToArray().AsSpan()).ToArray();
+    Require(Difference(rendered, snapshot) < 1e-5, "Fixed filters have changed. Refresh Sound Check with --export-fixed.");
+    Console.WriteLine("All 18 Sound Check filters match the native Fixed renderer.");
+}
 
 var earDown = Impulse(0, mono: false, roll: 40);
 var earUp = Impulse(0, mono: false, roll: -40);

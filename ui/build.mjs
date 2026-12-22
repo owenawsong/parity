@@ -1,34 +1,50 @@
 /* Type-checks and bundles the UI into src/WPods/web (generated, not committed).
    .tsx files go through the JSX-to-DOM transform in tools/jsx-dom.mjs, so no JSX runtime is bundled. */
 import { spawnSync } from 'node:child_process';
-import { access, copyFile, mkdir, readFile, rm } from 'node:fs/promises';
+import { existsSync } from 'node:fs';
+import { copyFile, mkdir, readFile, rm, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { jsxDomPlugin } from './tools/jsx-dom.mjs';
-import { appArtwork, bundledHardware, bundledModels, popupAssets } from './tools/popup-assets.mjs';
+import { appArtwork, modelArtwork, popupAssets, validateCatalog } from './tools/popup-assets.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const src = path.join(here, 'src');
 const packageOutput = process.argv.find((arg) => arg.startsWith('--fresh-output='))?.slice('--fresh-output='.length);
 const out = packageOutput ? path.resolve(packageOutput) : path.resolve(here, '../src/WPods/web');
-const useLocalPro3 = process.argv.includes('--local-pro3-art');
 const buildDir = path.resolve(here, '../.build');
+const requireCatalog = !!packageOutput || process.argv.includes('--owner-preview') || process.argv.includes('--local-pro3-art');
+const sourceOnly = process.argv.includes('--source-only');
+if (sourceOnly && requireCatalog) throw new Error('Parity packages and Owner Preview require the Apple artwork catalog.');
+const useCatalog = requireCatalog || (!sourceOnly && existsSync(path.join(buildDir, 'airpods-overview/index.json')));
 const localFiles = new Map();
-const register = (file, _kind, name = path.basename(file)) => {
+const register = (file) => {
+  const name = path.basename(file);
   if (localFiles.has(name) && localFiles.get(name) !== file) {
     throw new Error(`Duplicate local artwork filename: ${name}`);
   }
   localFiles.set(name, file);
   return `./${name}`;
 };
-const popups = useLocalPro3 ? await popupAssets(buildDir, register) : null;
-const art = useLocalPro3 ? await appArtwork(buildDir, register) : null;
-const shippedPro3 = await bundledHardware(path.join(src, 'assets/parity-pro3'), register);
-const hardware = art?.hardware ?? shippedPro3;
-const modelArt = await bundledModels(path.join(src, 'assets/parity-models'), register);
-modelArt['AirPods Pro 3'] = shippedPro3;
-await Promise.all([...localFiles.values()].map((file) => access(file)));
+const popups = useCatalog ? await popupAssets(buildDir, register) : null;
+const art = useCatalog ? await appArtwork(buildDir, register) : null;
+if (useCatalog) {
+  validateCatalog(art, popups);
+  // The Overview catalog supersedes earlier connection clips. Ship only
+  // the assets used by the resolved catalog, even on a long-lived checkout.
+  const referenced = new Set();
+  const collect = (value) => {
+    if (typeof value === 'string' && value.startsWith('./')) referenced.add(value.slice(2));
+    else if (value && typeof value === 'object') Object.values(value).forEach(collect);
+  };
+  collect([art, popups]);
+  for (const name of localFiles.keys()) if (!referenced.has(name)) localFiles.delete(name);
+  await Promise.all([...localFiles.values()].map(async file => {
+    const info = await stat(file);
+    if (!info.isFile() || !info.size) throw new Error(`Invalid Apple artwork: ${file}`);
+  }));
+}
 
 const tsc = spawnSync(
   process.execPath,
@@ -66,15 +82,15 @@ const result = await build({
   chunkNames: 'chunks/[name]-[hash]',
   target: ['es2022', 'chrome120'],
   define: {
-    PRO3_HOME_ART: JSON.stringify(hardware),
-    AIRPODS_MODEL_ART: JSON.stringify(modelArt),
-    OWNER_PREVIEW: JSON.stringify(useLocalPro3 && process.argv.includes('--owner-preview') && !packageOutput),
+    PRO3_HOME_ART: JSON.stringify(art?.hardware ?? {}),
+    AIRPODS_MODEL_ART: JSON.stringify(modelArtwork(art)),
+    OWNER_PREVIEW: JSON.stringify(process.argv.includes('--owner-preview') && !packageOutput),
     AIRPODS_CONNECT_MOTION: JSON.stringify(art?.connections ?? null),
     AIRPODS_WAITING_MOTION: JSON.stringify(art?.waiting ?? null),
     AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),
     AIRPODS_LOCAL_POPUPS: JSON.stringify(popups),
   },
-  loader: { '.webp': 'file', '.ogg': 'binary' },
+  loader: { '.webp': 'file', '.ogg': 'binary', '.bin': 'binary' },
   legalComments: 'none',
   metafile: true,
   logLevel: 'warning',

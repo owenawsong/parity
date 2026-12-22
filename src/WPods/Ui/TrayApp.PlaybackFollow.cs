@@ -10,6 +10,7 @@ internal sealed partial class TrayApp
 {
     private readonly System.Windows.Forms.Timer _playbackFollowTimer = new() { Interval = 2000 };
     private readonly PlaybackFollowChoice _playbackFollowChoice = new();
+    private Manager? _playbackFollowManager;
     private AapSession? _playbackFollowSession, _playbackFollowHeld;
     private (ulong Address, string Source)? _followOwner;
     private bool _readingPlaybackFollow;
@@ -45,10 +46,11 @@ internal sealed partial class TrayApp
         else if (!_playbackFollowTimer.Enabled) _playbackFollowTimer.Start();
     }
 
-    private void ResetPlaybackFollow()
+    private void ResetPlaybackFollow(string? exitedSource = null)
     {
+        if (!_playbackFollowChoice.Reset(exitedSource)) return;
+        if (exitedSource != null) _followOwner = null;
         _playbackFollowRevision++;
-        _playbackFollowChoice.Reset();
         _playbackFollowState = "waiting";
     }
 
@@ -83,14 +85,21 @@ internal sealed partial class TrayApp
         SendSpotify();
     }
 
-    private static async Task<(string? AppId, string State)> ReadFollowPlayback(ulong address)
+    private async Task<(string? AppId, string State)> ReadFollowPlayback(ulong address)
     {
+        var manager = Volatile.Read(ref _playbackFollowManager);
+        bool sessionsRead = false;
         try
         {
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
-            var manager = await Manager.RequestAsync().AsTask(timeout.Token).ConfigureAwait(false);
+            if (manager is null)
+            {
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                manager = await Manager.RequestAsync().AsTask(timeout.Token).ConfigureAwait(false);
+                manager = Interlocked.CompareExchange(ref _playbackFollowManager, manager, null) ?? manager;
+            }
             var players = manager.GetSessions().Select(player => new AudioEndpoints.MediaPlayerRoute(
                 player.SourceAppUserModelId, player.GetPlaybackInfo()?.PlaybackStatus == Status.Playing, false)).ToArray();
+            sessionsRead = true;
             int playing = players.Count(player => player.Playing);
             if (playing != 1) return (null, playing > 1 ? "ambiguous" : "waiting");
             if (AudioEndpoints.ReadPlaybackOutput(address)?.OnPair != true) return (null, "otherOutput");
@@ -99,6 +108,9 @@ internal sealed partial class TrayApp
         }
         catch (Exception e) when (e is not OutOfMemoryException)
         {
+            // A broker restart can invalidate the old manager. The next
+            // observation acquires a fresh one and checks the live sessions.
+            if (!sessionsRead && manager is not null) Interlocked.CompareExchange(ref _playbackFollowManager, null, manager);
             return (null, "waiting");
         }
     }

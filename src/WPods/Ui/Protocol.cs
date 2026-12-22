@@ -27,6 +27,7 @@ internal sealed class PageMessage
     public string? Code { get; set; }
     public int Request { get; set; }
     public int ConnectionId { get; set; }
+    public bool? DiagramVisible { get; set; }
     public JsonElement Value { get; set; }
     public string[]? Ids { get; set; }
     public string[]? Modes { get; set; }

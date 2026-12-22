@@ -30,7 +30,13 @@ body:
   - type: input
     id: bluetooth
     attributes:
-      label: Bluetooth adapter and WPods service version
+      label: Bluetooth adapter and service
+      description: Include the USB model code and service version from Troubleshooting. Say if you use Desktop app only or the WPods service.
+  - type: textarea
+    id: connection-check
+    attributes:
+      label: Connection report
+      description: If available, run the check in Troubleshooting and review the report before copying. For mic problems, say which ear changed and whether it was during recording, after Stop, or at replay.
   - type: textarea
     id: details
     attributes:

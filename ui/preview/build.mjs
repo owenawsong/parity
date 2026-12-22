@@ -2,23 +2,26 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
 import { jsxDomPlugin } from '../tools/jsx-dom.mjs';
-import { appArtwork, bundledHardware, bundledModels, popupAssets } from '../tools/popup-assets.mjs';
+import { appArtwork, modelArtwork, popupAssets } from '../tools/popup-assets.mjs';
 
 const src = new URL('../src/', import.meta.url);
-const useLocal = process.argv.includes('--local-pro3-art');
-const buildDir = new URL('../../.build/', import.meta.url);
+const sourceOnly = process.argv.includes('--source-only');
+const buildDir = fileURLToPath(new URL('../../.build/', import.meta.url));
 const inlineAsset = async (file, kind) =>
   `data:${kind === 'video' ? 'video/webm' : 'image/webp'};base64,${await readFile(file, 'base64')}`;
-const [art, popups] = useLocal
-  ? await Promise.all([
-      appArtwork(fileURLToPath(buildDir), inlineAsset),
-      popupAssets(fileURLToPath(buildDir), inlineAsset),
-    ])
-  : [null, null];
-const shippedPro3 = await bundledHardware(fileURLToPath(new URL('assets/parity-pro3/', src)), inlineAsset);
-const hardware = art?.hardware ?? shippedPro3;
-const modelArt = await bundledModels(fileURLToPath(new URL('assets/parity-models/', src)), inlineAsset);
-modelArt['AirPods Pro 3'] = shippedPro3;
+const [art, popups] = sourceOnly ? [null, null] : await Promise.all([
+  appArtwork(buildDir, inlineAsset),
+  popupAssets(buildDir, inlineAsset),
+]).catch(error => {
+  if (error.code !== 'ENOENT') throw error;
+  throw new Error(`Missing catalog artwork at ${error.path}. Prepare the local artwork using docs/local-artwork.md or pass --source-only.`, { cause: error });
+});
+const artwork = {
+  PRO3_HOME_ART: JSON.stringify(art?.hardware ?? {}),
+  AIRPODS_MODEL_ART: JSON.stringify(modelArtwork(art)),
+  AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),
+  AIRPODS_LOCAL_POPUPS: JSON.stringify(popups),
+};
 const file = (relative) => fileURLToPath(new URL(relative, src));
 const scriptLiteral = (value) => JSON.stringify(value).replaceAll('<', '\\u003c');
 const bundle = async (entry, define) => {
@@ -29,7 +32,7 @@ const bundle = async (entry, define) => {
     format: 'iife',
     target: 'chrome120',
     define,
-    loader: { '.webp': 'dataurl', '.ogg': 'binary' },
+    loader: { '.webp': 'dataurl', '.ogg': 'binary', '.bin': 'binary' },
     write: false,
     plugins: [jsxDomPlugin({ i18nModule: file('i18n.ts') })],
   });
@@ -37,19 +40,13 @@ const bundle = async (entry, define) => {
 };
 const [app, popup, css, host, popupHost, html, previewCss, controls, popupHtml, locale] = await Promise.all([
   bundle('main.tsx', {
-    PRO3_HOME_ART: JSON.stringify(hardware),
-    AIRPODS_MODEL_ART: JSON.stringify(modelArt),
+    ...artwork,
     OWNER_PREVIEW: JSON.stringify(process.argv.includes('--owner-preview')),
     AIRPODS_CONNECT_MOTION: JSON.stringify(art?.connections ?? null),
     AIRPODS_WAITING_MOTION: JSON.stringify(art?.waiting ?? null),
-    AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),
-    AIRPODS_LOCAL_POPUPS: JSON.stringify(popups),
   }),
-  bundle('popup/popup.tsx', {
-    AIRPODS_LOCAL_POPUPS: JSON.stringify(popups), PRO3_HOME_ART: JSON.stringify(hardware),
-    AIRPODS_MODEL_ART: JSON.stringify(modelArt), AIRPODS_LOCAL_ART: JSON.stringify(art?.localHardware ?? null),
-  }),
-  readFile(new URL('../../src/WPods/web/app.css', import.meta.url), 'utf8'),
+  bundle('popup/popup.tsx', artwork),
+  bundle('styles/index.css', {}),
   readFile(new URL('./host.js', import.meta.url), 'utf8'),
   readFile(new URL('./popup-host.js', import.meta.url), 'utf8'),
   readFile(new URL('./preview.html', import.meta.url), 'utf8'),
@@ -68,7 +65,9 @@ const frame = (bridge, script) => `<!doctype html><html lang="en-US" data-theme=
 const out = new URL('../../dist/', import.meta.url);
 await mkdir(out, { recursive: true });
 const output = new URL('Pairside.html', out);
-await writeFile(output, html
+await writeFile(output, (process.argv.includes('--full')
+  ? html.replace('<html lang="en" data-theme="dark">', '<html lang="en" data-theme="dark" data-preview-view="full">')
+  : html)
   .replace('/* PREVIEW_STYLES */', () => previewCss)
   .replace('/* PREVIEW_CONTROLS */', () => controls)
   .replace('/* FRAME_DOCUMENT */', () => scriptLiteral(frame(host, app))));

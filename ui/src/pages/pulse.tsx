@@ -1,5 +1,6 @@
 import { createSwitchRow } from '../components/switchRow';
 import { setAttr, setChecked, setDisabled, setHidden, setText } from '../dom';
+import { hardwareArt } from '../hardwareArt';
 import { post } from '../host';
 import { labelsVersion, t } from '../i18n';
 import { Icon } from '../icons';
@@ -39,12 +40,36 @@ function windowLabel(seconds: number): string {
 
 const windowOptions = () => windowSizes.map(seconds => new Option(windowLabel(seconds), String(seconds)));
 
+// A precise elapsed clock keeps long, zoomed-in intervals distinguishable.
+function clock(ms: number) {
+  const seconds = Math.floor(Math.max(0, ms) / 1000);
+  const two = (n: number) => String(n).padStart(2, '0');
+  return (seconds >= 3600 ? Math.floor(seconds / 3600) + ':' : '') +
+    two(Math.floor(seconds / 60) % 60) + ':' + two(seconds % 60);
+}
+
+function overviewPath(trace: PulseTrace) {
+  const span = Math.max(1, trace.last - trace.first);
+  const scale = Math.max(1, trace.high - trace.low);
+  const mid = (trace.high + trace.low) / 2;
+  let start = true;
+  const segments: string[] = [];
+  for (const p of trace.points) {
+    if (!p.bpm) { start = true; continue; }
+    const x = (460 * (p.time - trace.first) / span).toFixed(2);
+    const y = (18 - 24 * (p.bpm - mid) / scale).toFixed(2);
+    segments.push((start ? 'M' : 'L') + x + ' ' + y + (start ? 'h.01' : ''));
+    start = false;
+  }
+  return segments.join(' ');
+}
+
 function makePlot(controls: HTMLElement, navigator: HTMLElement) {
   let svg!: SVGSVGElement, line!: SVGPathElement, fill!: SVGPathElement;
   let scrub!: HTMLInputElement, cursor!: SVGPathElement, sampleDot!: HTMLSpanElement;
   let axisHigh!: HTMLElement, axisMiddle!: HTMLElement, axisLow!: HTMLElement;
   let title!: HTMLHeadingElement, start!: HTMLSpanElement, end!: HTMLSpanElement, readout!: HTMLSpanElement;
-  let plotNotice!: HTMLParagraphElement;
+  let plotNotice!: HTMLParagraphElement, tip!: HTMLSpanElement, latest!: HTMLSpanElement;
   let plotted: { key: number; first: number; points: PulsePoint[] } | null = null;
   let inspectedTime: number | null = null;
   let from = 0, span = 1, low = 0, high = 1;
@@ -58,11 +83,12 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
     setAttr(cursor, 'd', '');
     setHidden(sampleDot, true);
     setHidden(readout, true);
+    setHidden(tip, !!scrub.hidden);
   }
 
   function inspect() {
     if (!plotted || scrub.hidden) return;
-    const time = from + (hoverPosition ?? Number(scrub.value) / 1000) * span;
+    const time = from + (hoverPosition === null ? Number(scrub.value) : hoverPosition * span);
     const points = plotted.points;
     const next = points.findIndex(point => point.time >= time);
     const after = points[next], before = points[next - 1];
@@ -73,17 +99,43 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
       point = time - before.time <= after.time - time ? before : after;
     inspectedTime = point?.bpm ? point.time : time;
     const px = x(point?.bpm ? point.time : time);
-    const label = point?.bpm ? t('pulse.point', { bpm: point.bpm, time: duration(point.time - plotted.first) })
-      : t('pulse.gap', { time: duration(time - plotted.first) });
+    const elapsed = clock(inspectedTime - plotted.first);
+    const label = point?.bpm ? t('pulse.point', { bpm: point.bpm, time: elapsed })
+      : t('pulse.gap', { time: elapsed });
     setAttr(cursor, 'd', 'M' + px + ' ' + top + 'V' + bottom);
     setText(readout, label);
     setAttr(scrub, 'aria-valuetext', label);
     setHidden(readout, false);
+    setHidden(tip, true);
     setHidden(sampleDot, !point?.bpm);
     if (point?.bpm) {
       sampleDot.style.left = px / 460 * 100 + '%';
       sampleDot.style.top = y(point.bpm) / 148 * 100 + '%';
     }
+  }
+
+  function seek(time: number) {
+    hoverPosition = null;
+    scrub.value = String(time - from);
+    scrub.focus({preventScroll:true});
+    inspect();
+  }
+
+  function keyInspect(event: KeyboardEvent) {
+    hoverPosition = null;
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      scrub.blur();
+      return;
+    }
+    if (!plotted || !['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown'].includes(event.key)) return;
+    event.preventDefault();
+    const forward = event.key === 'ArrowRight' || event.key === 'ArrowUp';
+    const time = inspectedTime ?? from + Number(scrub.value);
+    const point = forward ? plotted.points.find(p => p.bpm && p.time > time) :
+      plotted.points.findLast(p => p.bpm && p.time < time);
+    if (point) seek(point.time);
   }
 
   function inspectPointer(event: PointerEvent) {
@@ -100,9 +152,12 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
     else clearInspection();
   }
 
+  const visibleRange = <span class="wp-pulse-interval-range" hidden /> as HTMLSpanElement;
   const view = (
     <section class="wp-pulse-plot" aria-labelledby="pulsePlotTitle" hidden>
-      <header class="wp-pulse-plot__head"><h3 id="pulsePlotTitle" ref={title} />{controls}</header>
+      <header class="wp-pulse-plot__head">
+        <div><h3 id="pulsePlotTitle" ref={title} />{visibleRange}</div>{controls}
+      </header>
       <div class="wp-pulse-graph">
         <div class="wp-pulse-graph__field" onpointermove={inspectPointer} onpointerleave={leavePointer}>
           <svg viewBox="0 0 460 148" ref={svg}>
@@ -111,23 +166,20 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
             <path class="wp-pulse-line" ref={line} />
             <path class="wp-pulse-cursor" ref={cursor} />
           </svg>
+          <span class="wp-pulse-sample wp-pulse-latest" ref={latest} hidden />
           <span class="wp-pulse-sample" ref={sampleDot} hidden />
           <p class="wp-pulse-plot__notice" ref={plotNotice} role="status" hidden />
           <input type="range" class="wp-pulse-scrubber" min="0" max="1000" step="1" ref={scrub} hidden
             l:aria-label="pulse.inspect" onfocus={inspect} oninput={() => { hoverPosition = null; inspect(); }}
             onblur={() => { if (hoverPosition === null) clearInspection(); }}
-            onkeydown={(event: KeyboardEvent) => {
-              hoverPosition = null;
-              if (event.key === 'Escape') {
-                event.preventDefault();
-                event.stopPropagation();
-                scrub.blur();
-              }
-            }} />
+            onkeydown={keyInspect} />
         </div>
         <div class="wp-pulse-axis" aria-hidden="true"><span ref={axisHigh} /><span ref={axisMiddle} /><span ref={axisLow} /></div>
       </div>
-      <div class="wp-pulse-times"><span ref={start} /><span class="wp-pulse-readout" ref={readout} hidden /><span ref={end} /></div>
+      <div class="wp-pulse-times">
+        <span ref={start} /><span ref={tip} l:text="pulse.drag" hidden />
+        <span class="wp-pulse-readout" ref={readout} hidden /><span ref={end} />
+      </div>
       {navigator}
     </section>
   );
@@ -151,12 +203,13 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
   return {
     el: view as HTMLElement,
     clearInspection: () => { hoverPosition = inspectedTime = null; clearInspection(); },
+    seek,
     inspected: () => inspectedTime,
-    draw(trace: PulseTrace, range: ChartRange, saved: boolean, useSessionScale: boolean, notice: string) {
+    draw(trace: PulseTrace, range: ChartRange, saved: boolean, useSessionScale: boolean, notice: string, fresh: boolean) {
       const { points } = range;
-      if (plotted?.key !== trace.key || saved !== savedPlot ||
-        (saved && (range.from !== from || range.to !== from + span))) {
-        scrub.value = saved ? '0' : '1000';
+      const reset = plotted?.key !== trace.key || saved !== savedPlot ||
+        (saved && (range.from !== from || range.to !== from + span));
+      if (reset) {
         hoverPosition = null;
         clearInspection();
         inspectedTime = null;
@@ -165,6 +218,9 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
       plotted = { key: trace.key, first: trace.first, points };
       from = range.from;
       span = Math.max(1, range.to - from);
+      setAttr(scrub, 'max', String(span));
+      if (reset || (!saved && document.activeElement !== scrub)) scrub.value = saved ? '0' : String(span);
+      else if (!saved && inspectedTime !== null) scrub.value = String(inspectedTime - from);
       let min = trace.low, max = trace.high;
       if (!useSessionScale && points.length) {
         min = 220;
@@ -190,12 +246,15 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
         if (segment.length > 1) areas.push(path + ' L' + lastX + ' ' + bottom + ' H' + firstX + ' Z');
         segment = [];
       };
+      let viewLow = Infinity, viewHigh = -Infinity;
       for (const p of points) {
         if (!p.bpm) {
           finishSegment();
           lastTime = null;
           continue;
         }
+        viewLow = Math.min(viewLow, p.bpm);
+        viewHigh = Math.max(viewHigh, p.bpm);
         if (!saved && lastTime !== null && p.time - lastTime > gapMs) finishSegment();
         const px = x(p.time).toFixed(2);
         if (!segment.length) firstX = px;
@@ -204,19 +263,32 @@ function makePlot(controls: HTMLElement, navigator: HTMLElement) {
         segment.push(px + ' ' + y(p.bpm).toFixed(2));
       }
       finishSegment();
+      const tail = points.at(-1);
+      setHidden(latest, saved || !fresh || !tail?.bpm);
+      if (!latest.hidden && tail) {
+        latest.style.left = x(tail.time) / 460 * 100 + '%';
+        latest.style.top = y(tail.bpm) / 148 * 100 + '%';
+      }
       setAttr(line, 'd', strokes.join(' '));
       setAttr(fill, 'd', areas.join(' '));
-      setAttr(svg, 'aria-label', t('pulse.chartLabel', { count: trace.count, low: trace.low, high: trace.high, mean: trace.mean }));
       setText(title, t(saved ? 'pulse.timeline' : 'pulse.recentReadings'));
+      const partial = range.from > trace.first || range.to < trace.last;
+      setHidden(visibleRange, !partial || !Number.isFinite(viewLow));
+      if (!visibleRange.hidden) setText(visibleRange, t('pulse.windowRange', {
+        range: viewLow === viewHigh ? String(viewLow) : viewLow + '–' + viewHigh,
+      }));
+      setAttr(svg, 'aria-label', partial ? notice || visibleRange.textContent || title.textContent :
+        t('pulse.chartLabel', { count: trace.count, low: trace.low, high: trace.high, mean: trace.mean }));
       setText(axisHigh, String(high));
       setText(axisMiddle, String((low + high) / 2));
       setText(axisLow, String(low));
-      setText(start, duration(from - trace.first));
-      setText(end, duration(range.to - trace.first));
+      setText(start, clock(from - trace.first));
+      setText(end, clock(range.to - trace.first));
       setText(plotNotice, notice);
       setHidden(plotNotice, !notice);
       const inspectable = points.length >= 2 && range.to > from;
       setHidden(scrub, !inspectable);
+      setHidden(tip, !inspectable || !readout.hidden);
       if (!inspectable) clearInspection();
       else if (hoverPosition !== null || document.activeElement === scrub) inspect();
     },
@@ -234,11 +306,22 @@ export const createPulse = (): Page => {
   let savedTrace: PulseTrace | null = null, readFailed = false;
   let archiveWindow: ArchiveWindow | null = null, archiveSeconds = 0;
   let lastWindow: ArchiveWindow | null = null, lastSeconds = 0, lastScale = false;
+  let lastFresh = false, previewing = false;
+  let elapsed!: HTMLElement, count!: HTMLElement, stillRecording!: HTMLElement;
+  let findLow!: HTMLButtonElement, findPeak!: HTMLButtonElement;
+  let earlier!: HTMLButtonElement, later!: HTMLButtonElement;
+  let map!: SVGSVGElement, mapLine!: SVGPathElement, interval!: HTMLElement;
   let startButton!: HTMLButtonElement, back!: HTMLButtonElement, more!: HTMLButtonElement, remove!: HTMLButtonElement;
-  let primary!: HTMLElement, caption!: HTMLHeadingElement, value!: HTMLElement, reading!: HTMLDivElement;
-  let note!: HTMLParagraphElement, issue!: HTMLParagraphElement, stats!: HTMLDListElement;
+  let primary!: HTMLElement, caption!: HTMLSpanElement, value!: HTMLElement, reading!: HTMLDivElement;
+  let art!: HTMLDivElement, leftBud!: HTMLImageElement, rightBud!: HTMLImageElement;
+  let historyPanel!: HTMLElement, localHistory!: HTMLElement;
+  let optionsPanel!: HTMLDetailsElement;
+  let note!: HTMLParagraphElement, issue!: HTMLParagraphElement, stats!: HTMLDivElement;
   let firstStat!: HTMLElement, firstValue!: HTMLElement, secondStat!: HTMLElement, secondValue!: HTMLElement, measured!: HTMLElement;
   let historyStatus!: HTMLParagraphElement, list!: HTMLDivElement, confirm!: HTMLDivElement, cancel!: HTMLButtonElement;
+  let comparison!: HTMLElement, bars!: HTMLDivElement, sessionStamp!: HTMLParagraphElement;
+  let metric!: HTMLSelectElement;
+  let comparisonCount = 0;
   let livePicker!: HTMLSelectElement, archivePicker!: HTMLSelectElement, defaultPicker!: HTMLSelectElement;
   let scalePicker!: HTMLSelectElement, position!: HTMLInputElement;
   const setWindow = (seconds: number) => {
@@ -255,11 +338,29 @@ export const createPulse = (): Page => {
   ) as HTMLElement;
   const navigator = (
     <div class="wp-pulse-navigator" hidden>
-      <label for="pulseSessionPosition" l:text="pulse.position" />
-      <input id="pulseSessionPosition" type="range" min="0" max="1000" step="1" ref={position}
-        onchange={() => pan(Number(position.value))} />
+      <button class="wp-iconbtn" type="button" ref={earlier} l:aria-label="pulse.earlier" onclick={() => step(-1)}>
+        <Icon name="chevron-left" />
+      </button>
+      <div class="wp-pulse-overview">
+        <svg viewBox="0 0 460 36" aria-hidden="true" ref={map}><path ref={mapLine} /></svg>
+        <input id="pulseSessionPosition" type="range" min="0" max="1000" step="1" ref={position}
+          l:aria-label="pulse.position" onpointercancel={cancelPreview} onblur={cancelPreview}
+          oninput={() => {
+            previewing = true;
+            preview(Number(position.value));
+          }} onchange={() => {
+            if (!previewing) return;
+            previewing = false;
+            if (savedTrace && archiveWindow) requestWindow(savedTrace, preview(Number(position.value)));
+          }} />
+        <span class="wp-pulse-preview" ref={interval} hidden />
+      </div>
+      <button class="wp-iconbtn" type="button" ref={later} l:aria-label="pulse.later" onclick={() => step(1)}>
+        <Icon name="chevron-right" />
+      </button>
     </div>
   ) as HTMLElement;
+  map.setAttribute('preserveAspectRatio', 'none');
   const plot = makePlot(controls, navigator);
 
   function requestWindow(trace: PulseTrace, start: number) {
@@ -267,7 +368,7 @@ export const createPulse = (): Page => {
     const length = archiveSeconds * 1000;
     const from = Math.round(Math.max(trace.first, Math.min(start, trace.last - length)));
     const to = from + length;
-    if (archiveWindow?.from === from && archiveWindow.to === to) return;
+    if (archiveWindow?.from === from && archiveWindow.to === to && archiveWindow.points !== null) return;
     archiveWindow = { from, to, request: ++request };
     post({ type: 'readPulseWindow', id: watching, positionMs: trace.key,
       windowStartMs: from, windowEndMs: to, request: archiveWindow.request });
@@ -277,6 +378,7 @@ export const createPulse = (): Page => {
   function changeZoom(seconds: number) {
     const trace = savedTrace;
     if (!trace) return;
+    previewing = false;
     if (!windowSizes.includes(seconds) || seconds * 1000 >= trace.last - trace.first) {
       archiveSeconds = 0;
       archiveWindow = null;
@@ -288,11 +390,36 @@ export const createPulse = (): Page => {
     requestWindow(trace, center - seconds * 500);
   }
 
-  function pan(value: number) {
-    if (savedTrace && archiveWindow) {
-      const scrollable = savedTrace.last - savedTrace.first - archiveSeconds * 1000;
-      requestWindow(savedTrace, savedTrace.first + scrollable * value / 1000);
-    }
+  function preview(value: number) {
+    if (!savedTrace) return 0;
+    const length = archiveSeconds * 1000;
+    const offset = Math.round((savedTrace.last - savedTrace.first - length) * value / 1000);
+    const start = clock(offset), end = clock(offset + length);
+    setAttr(position, 'aria-valuetext', t('pulse.interval', {start, end}));
+    setHidden(interval, !previewing);
+    if (previewing) setText(interval, start + ' – ' + end);
+    return savedTrace.first + offset;
+  }
+
+  function cancelPreview() {
+    if (!previewing) return;
+    previewing = false;
+    render();
+  }
+
+  function step(direction: number) {
+    if (savedTrace && archiveWindow)
+      requestWindow(savedTrace, archiveWindow.from + direction * archiveSeconds * 1000);
+  }
+
+  function findReading(kind: 'low' | 'high') {
+    if (!savedTrace) return;
+    const extreme = savedTrace[kind];
+    const point = savedTrace.points.find(p => p.bpm === extreme);
+    if (!point) return;
+    if (archiveWindow) changeZoom(0);
+    plot.seek(point.time);
+    plot.el.scrollIntoView({ block: 'nearest' });
   }
 
   const automatic = createSwitchRow({
@@ -304,6 +431,7 @@ export const createPulse = (): Page => {
   automatic.desc.id = 'pulseAutomationHint';
 
   const resetTrace = () => {
+    previewing = false;
     selected = null;
     selectedRequest = 0;
     archiveSeconds = 0;
@@ -342,7 +470,10 @@ export const createPulse = (): Page => {
     resetTrace();
     render();
     const row = Array.from(list.children).find(child => child.getAttribute('data-session') === String(old));
-    (row as HTMLElement | undefined ?? startButton).focus();
+    if (store.pulseLive?.recording) {
+      startButton.focus({ preventScroll: true });
+      primary.scrollIntoView({ block: 'nearest' });
+    } else (row as HTMLElement | undefined ?? startButton).focus();
   };
   const act = () => {
     if (!watching || pendingRecording !== null || selected !== null) return;
@@ -360,23 +491,54 @@ export const createPulse = (): Page => {
     <div class="wp-page wp-pulse">
       <section class="wp-pulse-card" tabindex="-1" ref={primary} aria-labelledby="pulseReadingTitle">
         <div class="wp-pulse-head">
-          <span class="wp-pulse-sensor-icon" aria-hidden="true"><Icon name="heart" /></span>
+          <div ref={art} class="wp-pulse-art" aria-hidden="true" hidden>
+            <img ref={leftBud} /><Icon name="pulse" /><img ref={rightBud} />
+          </div>
           <div class="wp-pulse-reading">
-            <h2 id="pulseReadingTitle" ref={caption} />
+            <h2 id="pulseReadingTitle"><Icon name="heart" /><span ref={caption} /></h2>
             <div class="wp-pulse-value" ref={reading}><strong ref={value} /><span l:text="hr.unit" /></div>
-            <p class="wp-pulse-note" ref={note} />
           </div>
           <div class="wp-pulse-actions">
             <button type="button" class="wp-btn wp-btn--primary" ref={startButton} onclick={act} />
-            <button type="button" class="wp-link" hidden ref={back} l:text="pulse.back" onclick={showLive} />
+            <button type="button" class="wp-btn wp-btn--subtle" hidden ref={back} onclick={showLive}>
+              <Icon name="arrow-left" /><span l:text="pulse.back" />
+            </button>
+            <span ref={elapsed} hidden />
+            <span ref={stillRecording} hidden l:text="pulse.recording" />
           </div>
+          <p class="wp-pulse-note" ref={note} />
         </div>
         {plot.el}
-        <dl class="wp-pulse-stats" hidden ref={stats}>
-          <div><dt ref={firstStat} /><dd ref={firstValue} /></div>
-          <div><dt ref={secondStat} /><dd ref={secondValue} /></div>
-          <div><dt l:text="pulse.measuredTime" /><dd ref={measured} /></div>
-        </dl>
+        <section ref={comparison} class="wp-session-comparison" hidden aria-labelledby="pulseCompareTitle">
+          <header>
+            <h3 id="pulseCompareTitle" l:text="pulse.compare" />
+            <select ref={metric} l:aria-label="pulse.compareBy" onchange={() => { lastLibrary = null; render(); }}>
+              <option value="mean" l:text="pulse.average" />
+              <option value="time" l:text="pulse.duration" />
+            </select>
+          </header>
+          <div class="wp-session-bars" ref={bars} />
+          <p ref={sessionStamp} />
+        </section>
+        <div class="wp-pulse-summary" hidden ref={stats}>
+          <div class="wp-pulse-summary__head">
+            <h3 id="pulseSummaryTitle" l:text="pulse.sessionStats" />
+            <span ref={count} />
+          </div>
+          <dl class="wp-pulse-stats" aria-labelledby="pulseSummaryTitle">
+            <div>
+              <dt ref={firstStat} />
+              <dd><span ref={firstValue} /><button type="button" ref={findLow} class="wp-pulse-find"
+                l:aria-label="pulse.findLow" onclick={() => findReading('low')} hidden><Icon name="chevron-right" /></button></dd>
+            </div>
+            <div>
+              <dt ref={secondStat} />
+              <dd><span ref={secondValue} /><button type="button" ref={findPeak} class="wp-pulse-find"
+                l:aria-label="pulse.findPeak" onclick={() => findReading('high')} hidden><Icon name="chevron-right" /></button></dd>
+            </div>
+            <div><dt l:text="pulse.measuredTime" /><dd ref={measured} /></div>
+          </dl>
+        </div>
         <div class="wp-pulse-archive-tools">
           <button type="button" class="wp-btn wp-btn--subtle wp-pulse-delete" ref={remove} hidden
             onclick={() => { setHidden(confirm, false); cancel.focus(); }}>
@@ -393,15 +555,19 @@ export const createPulse = (): Page => {
           </div>
         </div>
         <p class="wp-pulse-issue" role="status" ref={issue} hidden />
+        <footer class="wp-pulse-local" ref={localHistory} hidden>
+          <Icon name="pc" />
+          <div><strong l:text="pulse.localHistory" /><p l:text="pulse.reviewHistory" /></div>
+        </footer>
       </section>
-      <section class="wp-pulse-history" aria-labelledby="pulseHistoryTitle">
+      <section ref={historyPanel} class="wp-pulse-history" aria-labelledby="pulseHistoryTitle">
         <h2 id="pulseHistoryTitle" l:text="pulse.sessions" />
         <p ref={historyStatus} />
         <div ref={list} />
         <button class="wp-link" type="button" ref={more} hidden l:text="pulse.older"
           onclick={() => { pageLimit += 12; lastLibrary = null; render(); }} />
       </section>
-      <details class="wp-pulse-policy">
+      <details class="wp-pulse-policy" ref={optionsPanel}>
         <summary><span l:text="pulse.options" /><Icon name="chevron-down" /></summary>
         {automatic.row}
         <label class="wp-row wp-pulse-setting">
@@ -420,6 +586,8 @@ export const createPulse = (): Page => {
       </details>
     </div>
   ) as HTMLDivElement;
+  leftBud.alt = rightBud.alt = '';
+  leftBud.onerror = rightBud.onerror = () => setHidden(art, true);
   for (const picker of [livePicker, archivePicker, defaultPicker]) picker.append(...windowOptions());
 
   function render() {
@@ -428,7 +596,8 @@ export const createPulse = (): Page => {
     if (id !== watching) setWatch(id);
     if (!id || !device) return;
     const supported = capsOf(device).has('heartRate');
-    const ready = supported && !!live(device)?.ready;
+    const state = live(device);
+    const ready = supported && !!state?.ready;
     const status = store.pulseLive?.id === id ? store.pulseLive : null;
     const windowSeconds = status?.windowSeconds && windowSizes.includes(status.windowSeconds) ? status.windowSeconds : defaultWindow;
     const sessionScale = status?.sessionScale === true;
@@ -452,13 +621,62 @@ export const createPulse = (): Page => {
     const sample = trace?.points.at(-1)?.bpm;
     const bpm = archived ? trace?.mean : fresh ? sample : undefined;
     const idle = !recording && !archived;
+    // An entry is one recorded session, never a daily average. Keep gaps in
+    // calendar time explicit by labeling the dates instead of a time axis.
+    if (history !== lastLibrary || lastLabels !== labelsVersion) {
+      const recent = history && !history.failed
+        ? history.sessions.filter(e => e.mean != null && e.mean > 0).slice(0, 6).reverse() : [];
+      comparisonCount = recent.length;
+      const latest = recent.at(-1);
+      const timing = metric.value === 'time';
+      const amount = (entry: PulseEntry) => timing ? entry.last - entry.first : entry.mean!;
+      const summary = (entry: PulseEntry) => sessionLabel(entry) + ' · ' +
+        (timing ? t('pulse.averageReading', {bpm:entry.mean!}) : duration(entry.last - entry.first));
+      const restore = () => setText(sessionStamp, latest ? summary(latest) : '');
+      restore();
+      const max = Math.max(1, ...recent.map(amount));
+      const sameDay = latest && recent.every(e => new Date(e.first).toDateString() === new Date(latest.first).toDateString());
+      bars.classList.toggle('wp-session-bars--dates', !sameDay);
+      const day = new Intl.DateTimeFormat(locale(), sameDay ?
+        {hour:'2-digit',minute:'2-digit',hourCycle:'h23'} : {month:'short',day:'numeric'});
+      bars.replaceChildren(...recent.map(entry => {
+        const stamp = sessionLabel(entry);
+        const label = t('pulse.averageReading', {bpm:entry.mean!});
+        const inspect = () => setText(sessionStamp, summary(entry));
+        const button = <button type="button" class="wp-session-bar wp-focusable"
+          aria-label={stamp + ', ' + label + ', ' + duration(entry.last - entry.first)}
+          onclick={() => select(entry.key)}>
+          <b>{timing ? (amount(entry) >= 3600000 ? duration(amount(entry)) : clock(amount(entry))) : String(entry.mean)}</b>
+          <i aria-hidden="true" /><span>{day.format(entry.first)}</span>
+        </button> as HTMLButtonElement;
+        button.onpointerenter = button.onfocus = inspect;
+        button.onpointerleave = button.onblur = restore;
+        button.style.setProperty('--portion', String(amount(entry) / max));
+        return button;
+      }));
+    }
+    setHidden(comparison, !idle || comparisonCount < 2);
 
-    setAttr(primary, 'data-view', archived ? 'history' : recording ? 'live' : 'idle');
-    setText(caption, t(archived ? 'pulse.saved' : recording ? 'pulse.live' : 'pulse.sensor'));
+    const first = idle && supported && !!history && !history.failed && history.sessions.length === 0;
+    const artwork = first ? hardwareArt(device.model) : null;
+    if (leftBud.getAttribute('src') !== (artwork?.left ?? null) || rightBud.getAttribute('src') !== (artwork?.right ?? null)) {
+      setAttr(leftBud, 'src', artwork?.left ?? null);
+      setAttr(rightBud, 'src', artwork?.right ?? null);
+      setHidden(art, !artwork?.left || !artwork.right);
+    }
+    setHidden(historyPanel, first);
+    setHidden(localHistory, !first || status?.notice === 'saveFailed');
+    setAttr(primary, 'data-view', archived ? 'history' : recording ? 'live' : first ? 'first' : 'idle');
+    setText(caption, t(archived ? 'pulse.saved' : recording ? 'pulse.live' : first ? 'pulse.firstTitle' : 'pulse.sensor'));
     setText(value, bpm === undefined ? dash : String(bpm));
     setHidden(reading, idle);
+    setHidden(elapsed, archived || !trace);
+    if (!archived && trace) setText(elapsed, t('pulse.sessionTime', {time: clock(trace.last - trace.first)}));
+    setHidden(stillRecording, !archived || !recording);
+    const wearing = state?.ear.left === 'inEar' || state?.ear.right === 'inEar';
+    const cue = wearing ? 'pulse.firstReady' : status?.automatic ? 'pulse.firstAutomatic' : 'pulse.firstWear';
     setText(note, archived ? trace ? sessionLabel(trace) : t(readFailed ? 'pulse.readFailed' : 'pulse.loading') :
-      recording ? fresh ? '' : t('pulse.waiting') : t(ready ? 'pulse.startHint' : 'pulse.connectHint'));
+      recording ? fresh ? '' : t('pulse.waiting') : t(!ready ? 'pulse.connectHint' : first ? cue : 'pulse.startHint'));
     setHidden(note, !note.textContent);
     setHidden(plot.el, !trace);
     setHidden(stats, !trace);
@@ -481,22 +699,35 @@ export const createPulse = (): Page => {
     scalePicker.value = sessionScale ? 'session' : 'window';
     archivePicker.value = String(archiveSeconds);
     if (trace) {
-      if (archiveWindow) {
+      if (archiveWindow && !previewing) {
         const scrollable = trace.last - trace.first - archiveSeconds * 1000;
         position.value = String(Math.round((archiveWindow.from - trace.first) * 1000 / scrollable));
+        setHidden(interval, true);
         setAttr(position, 'aria-valuetext', t('pulse.interval', {
-          start: duration(archiveWindow.from - trace.first), end: duration(archiveWindow.to - trace.first),
+          start: clock(archiveWindow.from - trace.first), end: clock(archiveWindow.to - trace.first),
         }));
+        const atStart = archiveWindow.from === trace.first;
+        const atEnd = archiveWindow.to === trace.last;
+        if ((atStart && document.activeElement === earlier) || (atEnd && document.activeElement === later))
+          position.focus({ preventScroll: true });
+        setDisabled(earlier, atStart);
+        setDisabled(later, atEnd);
+        if (!lastWindow || lastDrawn !== trace) setAttr(mapLine, 'd', overviewPath(trace));
+        if (!lastWindow || lastWindow.to - lastWindow.from !== archiveSeconds * 1000)
+          position.style.setProperty('--window', archiveSeconds * 100000 / (trace.last - trace.first) + '%');
       }
       if (trace !== lastDrawn || lastWindow !== archiveWindow || lastSeconds !== windowSeconds ||
-        lastScale !== sessionScale || lastLabels !== labelsVersion) {
+        lastScale !== sessionScale || lastLabels !== labelsVersion || lastFresh !== fresh) {
         const from = archived ? archiveWindow?.from ?? trace.first : Math.max(trace.first, trace.last - windowSeconds * 1000);
         const points = archiveWindow ? archiveWindow.points ?? [] : trace.points.filter(point => point.time >= from);
         const range = { from, to: archiveWindow?.to ?? trace.last, points };
         const notice = archiveWindow && !points.length
           ? t(archiveWindow.points === undefined ? 'pulse.loading' : archiveWindow.points === null ? 'pulse.readFailed' : 'pulse.emptyInterval') : '';
-        plot.draw(trace, range, archived, sessionScale, notice);
+        plot.draw(trace, range, archived, sessionScale, notice, fresh);
       }
+      setText(count, trace.count === 1 ? t('pulse.single') : t('pulse.count', {count:trace.count.toLocaleString(locale())}));
+      setHidden(findLow, !archived || trace.last <= trace.first);
+      setHidden(findPeak, !archived || trace.last <= trace.first);
       setText(firstStat, t(archived ? 'pulse.low' : 'pulse.average'));
       setText(firstValue, String(archived ? trace.low : trace.mean));
       setText(secondStat, t(archived ? 'pulse.peak' : 'pulse.range'));
@@ -507,6 +738,7 @@ export const createPulse = (): Page => {
     lastWindow = archiveWindow;
     lastSeconds = windowSeconds;
     lastScale = sessionScale;
+    lastFresh = fresh;
     clearTimeout(staleTimer);
     if (recording && !archived && trace && fresh)
       staleTimer = window.setTimeout(render, Math.max(1, trace.last + gapMs - Date.now() + 10));
@@ -521,7 +753,7 @@ export const createPulse = (): Page => {
     setDisabled(automatic.input, !status || !supported);
     setChecked(automatic.input, status?.automatic === true);
     const notice = status?.notice;
-    setHidden(issue, !notice || (archived && notice !== 'deleteFailed'));
+    setHidden(issue, !notice);
     if (notice) setText(issue, t('pulse.' + notice as Parameters<typeof t>[0]));
 
     if (history !== lastLibrary || selected !== lastListSelection || lastLabels !== labelsVersion) {
@@ -547,14 +779,16 @@ export const createPulse = (): Page => {
     lastLabels = labelsVersion;
   }
 
-  return { el,
-    enter: () => { pageActive = true; render(); },
+  function renderStatus() {
+    const status = store.pulseLive;
+    if (status?.id === watching && (status.recording === pendingRecording || status.notice === 'unavailable'))
+      clearAction();
+    render();
+  }
+  return { el, anchors: { options: optionsPanel },
+    enter: () => { pageActive = true; },
     leave: () => { pageActive = false; clearTimeout(staleTimer); if (watching) setWatch(null); },
-    sections: { hero: render, features: render, pulse: render, pulseStatus: () => {
-      const status = store.pulseLive;
-      if (status?.id === watching && (status.recording === pendingRecording || status.notice === 'unavailable'))
-        clearAction();
-      render();
-    } },
+    renderAll: renderStatus,
+    sections: { hero: render, features: render, pulse: render, pulseStatus: renderStatus },
   };
 };

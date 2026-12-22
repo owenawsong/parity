@@ -45,19 +45,28 @@ internal sealed class SpotifyBridge : IDisposable
     internal RouteBeforeSpatial OriginalRoute { get; }
     internal static long? ResumeWindow(long now, long? quietSince, bool callAudio, bool captureActive) =>
         callAudio || captureActive ? null : quietSince ?? now;
+    internal static bool RejoinExpired(long now, long rejoinUntil) => rejoinUntil != 0 && now >= rejoinUntil;
     internal static bool CanRetryResume(long now, long rejoinUntil, long? quietSince) =>
-        (rejoinUntil == 0 || now < rejoinUntil) && quietSince is long quiet && now - quiet < 10_000;
+        !RejoinExpired(now, rejoinUntil) && quietSince is long quiet && now - quiet < 10_000;
 
     internal int CurrentPid => SpatialApp.SameIdentity(SourceIdentity, SpatialApp.IdentityOf(InitialPid)) ? InitialPid : App.FindPid(SourceIdentity);
     // The UI and playback diagnostics read these across COM apartments.
     internal string SinkId { get; }
     internal string PairId { get; }
+    internal int InputChannels { get; }
+    internal int InputSampleRate { get; }
     internal bool Failed => _failed || _volume?.Failed == true;
+    internal SpatialPlaybackBuffer.Diagnostics? CompletedPlaybackTotals { get; private set; }
     internal bool HasSignal => _lastSignal != 0 && Environment.TickCount64 - Interlocked.Read(ref _lastSignal) < 1800;
     internal void Pose(double yaw, double pitch = 0, double roll = 0) => _feed.Dsp.Pose(yaw, pitch, roll);
     internal void SetSpeakerAngle(int degrees) => _feed.Dsp.SetSpeakerAngle(degrees);
     internal void SetLevel(string? level) => _feed.Dsp.SetLevel(level);
-    internal void SetSpatial(bool enabled) => _feed.SetSpatial(enabled);
+    internal void SetImmersion(string? value) => _feed.Dsp.SetImmersion(value);
+    internal void SetSpatial(string mode)
+    {
+        if (mode != "stereo") _feed.Dsp.SetFixed(mode == "fixed");
+        _feed.SetSpatial(mode != "stereo");
+    }
     internal void SetEqCurve(int[] curve) => _feed.Equalizer.SetCurve(curve);
     internal void SetEqMode(bool enabled, bool flat) => _feed.Equalizer.SetMode(enabled, flat);
     internal void TestSpeakers() => _feed.Check.Start();
@@ -67,10 +76,10 @@ internal sealed class SpotifyBridge : IDisposable
         protected override AudioClientStreamFlags GetAudioClientStreamFlags() =>
             base.GetAudioClientStreamFlags() | AudioClientStreamFlags.Loopback;
     }
-    private sealed class SpatialFeed(bool spatial) : IWaveProvider
+    internal sealed class SpatialFeed(bool spatial, bool fixedRoom = false) : IWaveProvider
     {
         internal readonly SpatialPlaybackBuffer Buffer = new(SpatialStereo.Rate / 10);
-        internal readonly SpatialStereo Dsp = new();
+        internal readonly SpatialStereo Dsp = new(fixedRoom);
         internal readonly SpeakerCheck Check = new();
         internal readonly PcEqualizer Equalizer = new();
         private bool _spatial = spatial;
@@ -85,6 +94,7 @@ internal sealed class SpotifyBridge : IDisposable
             Equalizer.Process(samples);
             Check.Mix(samples);
             bool effect = Volatile.Read(ref _spatial);
+            if (effect && _mix == 0) Dsp.ResumeFromBypass();
             if (effect && _mix == 1) Dsp.Process(audio);
             else if (effect || _mix > 0)
             {
@@ -200,10 +210,11 @@ internal sealed class SpotifyBridge : IDisposable
     }
 
     internal SpotifyBridge(SpatialApp app, string airpodsId, ulong address, Func<bool>? stillAvailable = null,
-        RouteBeforeSpatial? expected = null, Func<bool>? canLinkVolume = null, bool spatial = true, bool requirePair = false)
+        RouteBeforeSpatial? expected = null, Func<bool>? canLinkVolume = null, bool spatial = true, bool requirePair = false,
+        bool fixedRoom = false)
     {
         App = app;
-        _feed = new SpatialFeed(spatial);
+        _feed = new SpatialFeed(spatial, fixedRoom);
         try
         {
             _airpods = _devices.GetDevice(airpodsId);
@@ -218,6 +229,8 @@ internal sealed class SpotifyBridge : IDisposable
             SinkId = _sink.ID;
             if (PairId == SinkId || !SinkAvailable(out _)) throw new InvalidOperationException("virtualBusy");
             _capture = new Loopback(_sink) { WaveFormat = Format };
+            InputChannels = _capture.WaveFormat.Channels;
+            InputSampleRate = _capture.WaveFormat.SampleRate;
             _capture.DataAvailable += OnData;
             _capture.RecordingStopped += (_, _) => _failed = true;
             _output = new WasapiOut(_airpods, AudioClientShareMode.Shared, true, 40);
@@ -235,6 +248,7 @@ internal sealed class SpotifyBridge : IDisposable
                     () => canLinkVolume?.Invoke() != false && !_failed &&
                         WindowsSpatialMix.Same(AudioEndpoints.DefaultPlaybackRole(1), SinkId) &&
                         !WindowsSpatialMix.Same(AudioEndpoints.DefaultPlaybackRole(2), SinkId));
+                if (stillAvailable?.Invoke() == false) throw new InvalidOperationException("unavailable");
                 OriginalRoute = new(PairId, WindowsSpatialMix.Start(SinkId, PairId, expected?.Mix), null);
                 _mixOwnsDefault = true;
                 _volume.Start();
@@ -244,6 +258,7 @@ internal sealed class SpotifyBridge : IDisposable
                 string? defaultMedia = AudioEndpoints.DefaultPlaybackRole(1);
                 if (expected?.App is { Multimedia: null } && !expected.DefaultStillMatches())
                     throw new InvalidOperationException("outputChanged");
+                if (stillAvailable?.Invoke() == false) throw new InvalidOperationException("unavailable");
                 OriginalRoute = new(PairId, null,
                     SpotifyRouting.Apply(App, InitialPid, SinkId, expected?.App, requirePair ? (PairId, defaultMedia) : null), defaultMedia);
             }
@@ -357,7 +372,11 @@ internal sealed class SpotifyBridge : IDisposable
             try { _capture?.Dispose(); }
             finally
             {
-                try { _output?.Dispose(); }
+                try
+                {
+                    _output?.Dispose();
+                    CompletedPlaybackTotals = _feed.Buffer.Totals;
+                }
                 finally { _sink?.Dispose(); _airpods?.Dispose(); _devices.Dispose(); }
             }
         }

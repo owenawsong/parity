@@ -8,6 +8,7 @@
     <Compile Include="../../../src/WPods/Core/CallGesture.cs" Link="CallGesture.cs" />
     <Compile Include="../../../src/WPods/Core/DeviceState.cs" Link="DeviceState.cs" />
     <Compile Include="../../../src/WPods/Nearby/Proximity.cs" Link="Proximity.cs" />
+    <Compile Include="../../../src/WPods/Nearby/CaseFrameHistory.cs" Link="CaseFrameHistory.cs" />
     <Compile Include="../../../src/WPods/Core/Models.cs" Link="Models.cs" />
   </ItemGroup>
 </Project>

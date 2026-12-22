@@ -51,6 +51,9 @@ internal sealed class ServiceStatus : IDisposable
     private readonly Lock _lock = new();
     private readonly Timer _reconnect;
     private NamedPipeClientStream? _pipe;
+    private string _activeVersion = "";
+    private int _query;
+    private TaskCompletionSource<StereoRecovery?>? _recovery;
     private ServiceState? _state;
     private int _failures;
     private bool _disposed;
@@ -66,6 +69,10 @@ internal sealed class ServiceStatus : IDisposable
 
     public event Action<UpdateInfo>? UpdateChanged;
 
+    // A reconnect to the same service version still has to clear the
+    // previous pipe's identity and repopulate it from the new handshake.
+    internal event Action? ActiveVersionChanged;
+
     public UpdateInfo Update { get; private set; } = UpdateInfo.Unknown;
 
     /// <summary>Service reason code for the state, e.g. "not-usb", "none", "usbip-missing" when Unsupported.</summary>
@@ -74,7 +81,53 @@ internal sealed class ServiceStatus : IDisposable
     internal (ServiceState? State, string Detail, string Version) Snapshot()
     {
         lock (_lock) return (_pipe != null || _state is ServiceState.Native or ServiceState.NotRunning ? _state : null,
-            Detail, Update.Installed);
+            Detail, _pipe != null ? _activeVersion : "");
+    }
+
+    internal static string? AdapterModel()
+    {
+        try
+        {
+            using RegistryKey? key = Registry.LocalMachine.OpenSubKey(GuardKey);
+            return BluetoothServiceIdentity.RadioModel(key?.GetValue("RadioInstanceId") as string);
+        }
+        catch (Exception e) when (e is SecurityException or IOException or UnauthorizedAccessException) { return null; }
+    }
+
+    // Only run for an explicit Connection check. Older services and the
+    // WPods-compatible build get no extra pipe traffic or wait.
+    internal async Task<StereoRecovery?> ReadStereoAsync(ulong address)
+    {
+        TaskCompletionSource<StereoRecovery?> response;
+        NamedPipeClientStream pipe;
+        int query;
+        lock (_lock)
+        {
+            if (address is 0 or > 0xffffffffffff || !BluetoothServiceIdentity.IsParity || _disposed || _pipe == null ||
+                _state != ServiceState.Running || !Version.TryParse(_activeVersion, out var active) ||
+                active < new Version(0, 33)) return null;
+            _recovery?.TrySetResult(null);
+            _recovery = response = new(TaskCreationOptions.RunContinuationsAsynchronously);
+            pipe = _pipe;
+            query = ++_query;
+        }
+        // Bound both halves of the exchange. Even a full pipe must never hold
+        // the state lock or block the window while the service is recovering.
+        using var deadline = new CancellationTokenSource(TimeSpan.FromMilliseconds(450));
+        try
+        {
+            await pipe.WriteAsync(StereoRecovery.Query(query, address), deadline.Token).ConfigureAwait(false);
+            return await response.Task.WaitAsync(deadline.Token).ConfigureAwait(false);
+        }
+        catch (Exception e) when (e is IOException or OperationCanceledException or InvalidOperationException)
+        {
+            return null;
+        }
+        finally
+        {
+            lock (_lock)
+                if (_recovery == response) _recovery = null;
+        }
     }
 
     public void SetAutoUpdate(bool on) => Send([ServicePipes.SetAutoUpdateMessage, on ? (byte)1 : (byte)0], "auto-update");
@@ -119,6 +172,7 @@ internal sealed class ServiceStatus : IDisposable
                 return;
             }
             _disposed = true;
+            _recovery?.TrySetResult(null);
             _reconnect.Dispose();
             _pipe?.Dispose();
             _pipe = null;
@@ -145,6 +199,7 @@ internal sealed class ServiceStatus : IDisposable
                 return;
             }
             Log.Info("service", "pipe opened");
+            _activeVersion = "";
             _pipe = pipe;
         }
         // Once per app run: lets the service install an already downloaded update.
@@ -170,6 +225,15 @@ internal sealed class ServiceStatus : IDisposable
                     reason = "pipe closed by the service";
                     break;
                 }
+                if (buffer[0] == StereoRecovery.Reply && BluetoothServiceIdentity.IsParity)
+                {
+                    if (StereoRecovery.ReadResponse(buffer.AsSpan(0, count), out int sequence, out var result))
+                    {
+                        lock (_lock)
+                            if (_pipe == pipe && _query == sequence) _recovery?.TrySetResult(result);
+                    }
+                    continue;
+                }
                 if (buffer[0] == ServicePipes.UpdateInfoMessage && count >= 3)
                 {
                     string[] f = Encoding.UTF8.GetString(buffer, 3, count - 3).Split('\0');
@@ -180,6 +244,12 @@ internal sealed class ServiceStatus : IDisposable
                         if (_pipe != pipe)
                         {
                             return;
+                        }
+                        var installed = Version.TryParse(info.Installed, out var version) ? version.ToString() : "";
+                        if (_activeVersion != installed)
+                        {
+                            _activeVersion = installed;
+                            ActiveVersionChanged?.Invoke();
                         }
                         if (info != Update)
                         {
@@ -217,8 +287,11 @@ internal sealed class ServiceStatus : IDisposable
             {
                 // The last state is kept until the reconnect result replaces it.
                 Log.Warn("service", $"{reason}; reconnecting");
+                _recovery?.TrySetResult(null);
                 _pipe.Dispose();
                 _pipe = null;
+                _activeVersion = "";
+                ActiveVersionChanged?.Invoke();
                 ScheduleLocked();
             }
         }

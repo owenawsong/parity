@@ -116,6 +116,11 @@ internal sealed partial class TrayApp
                 }
             }
         }
+        // A second launch or an explicit tray request must surface the existing
+        // window even if its first Show was suppressed by the process launcher.
+        // Do this only on a reveal request, never during background refresh.
+        if (!window.Visible) window.Show();
+        NativeUi.RevealIfHidden(window.Handle);
         window.Activate();
         UpdateNowPlayingWatch();
     }
@@ -298,7 +303,7 @@ internal sealed partial class TrayApp
         float scale = dpi / 96f;
         int margin = (int)MathF.Round(12 * scale);
         int width = Math.Min(area.Width, (int)MathF.Round(352 * scale));
-        int height = Math.Min(area.Height, (int)Math.Round(_compactHeightDip * scale));
+        int height = Math.Min(Math.Max(1, area.Height - 2 * margin), (int)Math.Round(_compactHeightDip * scale));
         int left = Math.Max(area.Left, area.Right - width - margin);
         int top = Math.Max(area.Top, area.Bottom - height - margin);
         return new Rectangle(left, top, width, height);
@@ -391,6 +396,7 @@ internal sealed partial class TrayApp
 #if PAIRSIDE_LIVE
         SendBatteryHistory();
         SendSpotify();
+        SendSpatialPlaybackSummary(Selected() ?? 0);
 #endif
         SendMainDeltas(Dirty.Devices | Dirty.Session | Dirty.Mic | Dirty.Mixer, _session);
         ReplayPlaybackGestures();
@@ -451,6 +457,9 @@ internal sealed partial class TrayApp
     {
         w.WriteBoolean("reduceMotion", _prefs.ReduceMotion);
         w.WriteBoolean("popupSeparateBatteries", _prefs.PopupSeparateBatteries);
+        w.WriteNumber("quickControls", _prefs.QuickControls ?? UiPrefs.DefaultQuickControls);
+        w.WriteBoolean("largeTrayArtwork", _prefs.LargeTrayArtwork != false);
+        w.WriteBoolean("hideOverviewPlayer", _prefs.HideOverviewPlayer);
         w.WriteStartArray("sidebarOrder");
         foreach (string page in _prefs.SidebarOrder) w.WriteStringValue(page);
         w.WriteEndArray();

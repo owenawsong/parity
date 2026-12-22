@@ -4,7 +4,15 @@
 
 Custom Transparency changes how the AirPods reproduce their surroundings. Conversation Boost focuses that processing on someone speaking in front of the wearer. Apple's separate Conversation Awareness feature reacts when the wearer speaks. The Windows microphone monitor in Parity routes a selected PC input to the earbuds and serves a different purpose. [Apple's Headphone Accommodations guide](https://support.apple.com/en-us/102663)
 
-LibrePods' Android implementation reads and writes a settings record containing per-ear amplification, tone, ambient noise reduction and Conversation Boost. Its documented transport is the Bluetooth Classic Attribute Protocol. In the layouts Parity's trace reader recognizes, the record is 100 or 104 bytes. The existing Parity service opens a channel for ordinary AirPods controls. The Transparency record needs its own transport. [LibrePods settings implementation](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods/data/Transparency.kt), [podsd transport implementation](https://github.com/madeitdisfar/podsd/blob/d5e17679b4ecbef01b6034b8153f28aa9aa86516/src/bluetooth/att.rs)
+LibrePods' Android implementation reads and writes a settings record containing per-ear amplification, tone, ambient noise reduction and Conversation Boost. The record uses the Bluetooth Classic Attribute Protocol (ATT). Parity's experimental reader opens a dedicated channel on an already encrypted AirPods connection. It checks the characteristic UUID at `0x0018` against the one observed on a Pro 3 before requesting its value. It recognizes 100- and 104-byte layouts. [LibrePods settings implementation](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods/data/Transparency.kt) · [podsd transport implementation](https://github.com/madeitdisfar/podsd/blob/d5e17679b4ecbef01b6034b8153f28aa9aa86516/src/bluetooth/att.rs)
+
+With the read-capable Parity Bluetooth service running, the following command requests the stored settings for one connected pair. Use its address from the inventory below. Device reads are explicit and the profile stays in memory.
+
+```powershell
+python tools/inspect-transparency-profile.py --device <paired-address>
+```
+
+On success the reader prints the enabled flag, amplification, tone, ambient reduction, per-ear Conversation Boost, and own voice when present. An ATT error means no profile was obtained. A read does not change the listening mode or any hearing setting.
 
 Run the read-only Windows inventory from the checkout with:
 
@@ -24,9 +32,24 @@ On the test Pro 3 pairing, both Windows service caches contained Classic ATT han
 
 Windows confirmed the paired AirPods were connected over Bluetooth Classic. The device container had 14 related devices and 21 interfaces, with zero Windows GATT service interfaces and zero paired LE endpoints in that container. Trying the paired Bluetooth address directly also returned no LE device.
 
-A Winsock SDP lookup on that pair, requesting fresh records with `LUP_FLUSHCACHE`, returned eight service records. The two Classic ATT ranges were 0x004F–0x0052 and 0x0057–0x0057, the same ranges as in the cache. Neither included 0x0018. The earbuds’ current Conversation Boost value is therefore unknown through the tested Windows routes. The installed Parity service exposes the ordinary AAP channel and has no Classic ATT read operation. [Microsoft's Bluetooth service discovery documentation](https://learn.microsoft.com/en-us/windows/win32/bluetooth/bluetooth-and-wsalookupservicebegin-for-service-discovery)
+A Winsock SDP lookup on that pair, requesting fresh records with `LUP_FLUSHCACHE`, returned eight service records. The two Classic ATT ranges were 0x004F–0x0052 and 0x0057–0x0057, the same ranges as in the cache. Neither included 0x0018. [Microsoft's Bluetooth service discovery documentation](https://learn.microsoft.com/en-us/windows/win32/bluetooth/bluetooth-and-wsalookupservicebegin-for-service-discovery)
 
-The Windows Winsock catalog on this host also lists Microsoft's L2CAP stream provider (address family 32, protocol 256). Socket creation succeeded. A direct connection to the paired Pro 3 at ATT PSM 0x001F returned Winsock error 10050 (WSAENETDOWN) before any ATT request. During the same check, fresh service discovery succeeded and identified service 1801 at 0x0057 and service 4715650b-5e9d-4ac2-b898-a4fc0aa5df78 at 0x004F–0x0052. Error 10050 was returned by the local Winsock connection attempt. No remote ATT error was received, and the availability of the private attribute remains unknown.
+The Windows Winsock catalog on this host also lists Microsoft's L2CAP stream provider (address family 32, protocol 256). Socket creation succeeded. A direct connection to the paired Pro 3 at ATT PSM 0x001F returned local Winsock error 10050 (WSAENETDOWN) before any ATT request reached the earbuds. During the same check, fresh service discovery succeeded and identified service 1801 at 0x0057 and service 4715650b-5e9d-4ac2-b898-a4fc0aa5df78 at 0x004F–0x0052.
+
+On December 1, 2026, a temporary build opened PSM `0x001F` on the same Pro 3's encrypted Classic link using the existing Windows USB Bluetooth adapter. The earbuds returned ATT error `0x0E` (Unlikely Error) for the profile read. This confirms the read reached the earbuds. The code gives no specific cause. The original WPods service resumed on the same adapter after the test.
+
+A second run kept an ordinary AirPods control session open. The earbuds answered its handshake in 536 ms. After a further 15 seconds, the standard Generic Attribute service at `0x0057` returned its expected value. Discovery then identified the following attributes on this pair:
+
+| Item | Device response |
+| --- | --- |
+| Service enclosing the expected profile | `7798082b-b7b7-45a6-9933-563492efe04e`, handles `0x0012–0x002B` |
+| Characteristic at `0x0017` | Value handle `0x0018`, UUID `d5621cc1-f7ab-45db-9403-9eaf744d5390` |
+| Advertised properties | `0x16` (read, write without response, notify) |
+| Direct read on that same bearer | ATT error `0x0E` naming request `0x0A` and handle `0x0018`, after 52 ms |
+
+A separate Find Information request confirmed the characteristic UUID. A developer captured the same UUID and handle on a Pro 3 running firmware 8B41 and reported that iOS system reads succeeded. The developer's own CoreBluetooth app could see other services but could not discover this one. Neither observation establishes why the Windows read received `0x0E`. [AirPods Pro 3 developer report](https://developer.apple.com/forums/thread/845352) · [Bluetooth ATT error definitions](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/attribute-protocol--att-.html)
+
+No live profile notification has been observed in these tests. A separate diagnostic for temporarily subscribing to notifications passed protocol replays, including restoration after a lost acknowledgment. The Windows administrator prompt closed before that diagnostic ran on the physical pair. The subscription state and the user's hearing settings are still unknown.
 
 The referenced clients identify Transparency by attribute handle. To obtain its service and characteristic UUIDs from an authorized PacketLogger capture, include connection setup and GATT discovery, then run:
 
@@ -34,7 +57,37 @@ The referenced clients identify Transparency by attribute handle. To obtain its 
 python tools/inspect-seal-trace.py capture.pklg --features transparency
 ```
 
-The decoder pairs ATT Read By Group Type and Read By Type requests with their responses on the same Classic bearer. It reports the primary service enclosing handle 0x0018 and the characteristic declaration naming that value handle when present. A capture may omit discovery when the host already knows the handle. UUID output identifies the declaration; the profile read and setting change still require independent verification.
+The offline decoder pairs ATT Find Information, Read By Group Type and Read By Type requests with their responses on the same Classic bearer. It checks both UUID widths and the complete list of handles in a Find Information response. A value type that conflicts with the known Pro 3 UUID at `0x0018` suppresses subsequent profile decoding on that bearer until the expected UUID appears again. A different type at `0x0019` suppresses subscription reporting there. A trace without discovery can still be decoded from the documented handles, with less certainty. [Bluetooth ATT discovery rules, §3.4.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/attribute-protocol--att-.html) · [GATT Client Characteristic Configuration, §3.3.3.3](https://www.bluetooth.com/wp-content/uploads/Files/Specification/HTML/Core-61/out/en/host/generic-attribute-profile--gatt-.html)
+
+### Which evidence is still missing?
+
+The key distinction is between discovering a setting and obtaining its value. A UUID of `0x2902` at `0x0019` identifies the subscription descriptor. Its presence cannot establish whether notifications are enabled. An acknowledged subscription also leaves the contents of `0x0018` unknown until the earbuds send a complete value. [LibrePods](https://github.com/librepods-org/librepods/blob/main/android/app/src/main/java/me/kavishdevar/librepods/data/Transparency.kt) places Conversation Boost inside that record. [Apple's instructions](https://support.apple.com/en-us/102663) likewise place it under Customize Transparency.
+
+The next useful evidence is a saved Pro 3 trace showing a complete read or notification and a subsequent change to Conversation Boost on the same bearer. Compare the unmodified profile first, then look for changes to the per-ear flags and any unrelated fields. A trace of [OpenAirCare's Hearing Health feature](https://github.com/7nihilate/OpenAirCare) concerns the separate Hearing Aid profile below. Neither those results nor a rejection code from the Windows reader establishes that Windows can edit Custom Transparency.
+
+If you already have complete Custom Transparency values from the same pair, put each value in a local plain-text file containing hexadecimal bytes, without ATT headers. The comparison reports changed controls and byte offsets without printing EQ band values. Add `--restored` to check that the final value exactly matches the baseline. The command exits with status 1 if restoration differs.
+
+```powershell
+python tools/inspect-transparency-profile.py --compare baseline.hex changed.hex --restored restored.hex
+```
+
+Keep the values local. Confirm their provenance in the capture before comparing them. A match establishes equality of the supplied bytes.
+
+### Hearing Aid settings in a saved capture
+
+AirPods can expose two records with similar per-ear controls. Custom Transparency uses ATT handle `0x0018` and starts with an enabled flag. The Hearing Aid record at `0x002A` starts with a four-byte header. Its contents alone do not establish whether Hearing Aid is active. [LibrePods handle map](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods/bluetooth/ATTManager.kt) · [podsd ATT definitions](https://github.com/madeitdisfar/podsd/blob/441da3e4b90be680bbf17f9b096b03bbdd0c16bb/src/bluetooth/att.rs)
+
+To inspect the second record in an authorized local capture, run
+
+```powershell
+python tools/inspect-seal-trace.py capture.pklg --features hearing
+```
+
+The decoder requires Classic ATT and AirPods control traffic on the same connection. It recognizes 104-byte records with the headers described by [OpenAirCare](https://github.com/7nihilate/OpenAirCare/blob/0955580042201a78f899bcd56dfd6243be7d9384/crates/airpods-proto/src/hearing.rs) and reads the per-ear fields and own voice using the [LibrePods layout](https://github.com/librepods-org/librepods/blob/89356c08cea3db0b6b54792d9329d09a87cc85fa/android/app/src/main/java/me/kavishdevar/librepods/data/HearingAid.kt). The output can flag a change to the audiogram without printing the band values. Keep captures and decoded settings private. The existing `--features both` option still covers only seal testing and Custom Transparency.
+
+[OpenAirCare reports](https://github.com/7nihilate/OpenAirCare/blob/0955580042201a78f899bcd56dfd6243be7d9384/README.md#troubleshooting) that a Pro 3 can acknowledge a write and discard its contents. Compare the following device read on the same bearer. The decoder distinguishes an exact match, a header-only difference and a changed payload. A matching read confirms the observed bytes at that time. It cannot establish an acoustic effect or persistence after reconnection.
+
+This analysis runs entirely on saved data. The live Windows probe remains limited to the UUID-verified Custom Transparency characteristic. The Windows tests above establish neither the Hearing Aid characteristic UUID nor a successful profile read from this pair.
 
 ## What Windows can measure
 

@@ -12,6 +12,7 @@ export const createPlaybackBehavior = (ctx: Ctx) => {
   let duckRow!: HTMLDivElement;
   let unavailable!: HTMLParagraphElement;
   let lastDuck: number | undefined;
+  const summary = <span class="wp-row__desc" /> as HTMLSpanElement;
   let sleepPending: { host: object; value: boolean } | null = null;
 
   const conversation = createSwitchRow({
@@ -48,7 +49,7 @@ export const createPlaybackBehavior = (ctx: Ctx) => {
   const volume = createSwitchRow({
     id: 'audio-volume',
     title: 'features.personalizedVolume',
-    desc: 'audioMotion.volumeOff',
+    desc: 'features.personalizedVolumeDesc',
     onChange: (value) => {
       const d = current();
       const st = d ? live(d) : null;
@@ -71,7 +72,7 @@ export const createPlaybackBehavior = (ctx: Ctx) => {
             <input id="sound-duck" class="wp-slider__input" ref={duck} type="range" min="10" max="90" step="5"
               oninput={paintDuck} onchange={() => {
                 const d = current();
-                if (!d || !live(d)?.ready) return;
+                if (!d || !live(d)?.ready || !capsOf(d).has('conversationAwareness')) return;
                 d.host.duckPercent = Number(duck.value);
                 post({ type: 'setHostSetting', id: d.id, name: 'duckPercent', value: d.host.duckPercent });
               }} />
@@ -114,7 +115,13 @@ export const createPlaybackBehavior = (ctx: Ctx) => {
     setHidden(volume.row, !supportsVolume);
     setChecked(volume.input, st?.personalizedVolume === true);
     setDisabled(volume.input, !ready);
+
+    const available = [conversation, volume, sleep].filter(setting => !setting.row.hidden);
+    setHidden(summary, !ready || !available.length);
+    setText(summary, t('soundWorkspace.enabled', {
+      count: available.filter(setting => setting.input.checked).length, total: available.length,
+    }));
   };
 
-  return { el, conversation: conversation.row, render };
+  return { el, conversation: conversation.row, volume: volume.row, sleep: sleep.row, render, summary };
 };

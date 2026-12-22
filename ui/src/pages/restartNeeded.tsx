@@ -7,25 +7,32 @@ import type { Page } from './page';
 
 export const createRestartNeeded = (): Page => {
   let body!: HTMLParagraphElement;
+  let heading!: HTMLHeadingElement;
   let question!: HTMLParagraphElement;
   let actions!: HTMLDivElement;
   let confirm!: HTMLDivElement;
   let restart!: HTMLButtonElement;
-  let confirmRestart!: HTMLButtonElement;
-  const asking = (on: boolean): void => {
+  let cancel!: HTMLButtonElement;
+  const asking = (on: boolean, focus = true): void => {
     setHidden(body, on);
     setHidden(actions, on);
     setHidden(question, !on);
     setHidden(confirm, !on);
-    (on ? confirmRestart : restart).focus();
+    if (focus) (on ? cancel : restart).focus();
   };
   const el = (
-    <div class="wp-page">
-      <div class="wp-empty">
-        <h1 class="wp-empty__title" l:text="restart.title" />
-        <p class="wp-empty__body" l:text="restart.body" ref={body} />
+    <div class="wp-page wp-setup-recovery-page">
+      <div class="wp-setup-recovery wp-setup-recovery--restart" onkeydown={(event: KeyboardEvent) => {
+        if (event.key === 'Escape' && !confirm.hidden) {
+          event.stopPropagation();
+          asking(false);
+        }
+      }}>
+        <Icon name="power" class="wp-setup-recovery__icon" />
+        <h1 class="wp-setup-recovery__title" tabindex="-1" ref={heading} l:text="restart.title" />
+        <p class="wp-setup-recovery__body" l:text="restart.body" ref={body} />
         <p
-          class="wp-empty__body"
+          class="wp-setup-recovery__body"
           role="alert"
           hidden
           l:text="restart.confirm"
@@ -57,7 +64,6 @@ export const createRestartNeeded = (): Page => {
             type="button"
             class="wp-btn wp-btn--primary wp-btn--lg wp-btn--block"
             l:text="restart.confirmRestart"
-            ref={confirmRestart}
             onclick={() => {
               post({ type: 'restartWindows' });
             }}
@@ -66,6 +72,7 @@ export const createRestartNeeded = (): Page => {
             type="button"
             class="wp-btn wp-btn--subtle"
             l:text="restart.cancel"
+            ref={cancel}
             onclick={() => {
               asking(false);
             }}
@@ -75,5 +82,5 @@ export const createRestartNeeded = (): Page => {
     </div>
   ) as HTMLDivElement;
 
-  return { el, sections: {} };
+  return { el, initialFocus: heading, sections: {}, leave: () => asking(false, false) };
 };

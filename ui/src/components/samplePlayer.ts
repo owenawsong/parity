@@ -56,6 +56,8 @@ export function createSamplePlayer(paint: (fraction: number, seconds: number, pl
     tick();
   };
   return {
+    pause,
+    get playing() { return !!context; },
     setSample(value: string | undefined, durationMs = 0) {
       durationSeconds = durationMs / 1000;
       if (wave === value) return;

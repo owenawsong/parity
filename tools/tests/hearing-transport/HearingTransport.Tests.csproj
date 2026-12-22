@@ -1,0 +1,14 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>PARITY_BLUETOOTH</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/BluetoothServiceIdentity.cs" />
+    <Compile Include="../../../src/StereoRecovery.cs" />
+    <Compile Include="../../../src/WPods.Service/HciProxy*.cs" />
+    <Compile Include="../../../src/WPods.Service/ClassicAttRead.cs" />
+    <Compile Include="../../../src/WPods.Service/Protocol.cs" />
+    <Compile Include="../../../src/WPods.Service/Rfcomm.cs" />
+  </ItemGroup>
+</Project>

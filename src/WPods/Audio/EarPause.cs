@@ -7,6 +7,7 @@ namespace WPods.Audio;
 public sealed partial class EarPause
 {
     private const int Unknown = -1;
+    private const string WindowExpired = "resume window expired";
 #if !PAIRSIDE_LIVE
     private static readonly TimeSpan ResumeWindow = TimeSpan.FromSeconds(15);
 #endif
@@ -17,6 +18,10 @@ public sealed partial class EarPause
     // Under _lock.
     private AapSession? _session;
     private int _latest = Unknown;
+#if PAIRSIDE_LIVE
+    private bool _firstBudReturned;
+    private int _manualActionAtWearChange;
+#endif
     private bool _earDetectionOn;
     private bool _running;
     private bool _reset;
@@ -27,8 +32,9 @@ public sealed partial class EarPause
     // Worker only (at most one worker runs, guarded by _running).
     private int _applied = Unknown;
 #if PAIRSIDE_LIVE
-    private readonly EarMediaTransport _earMedia = new();
+    internal EarMediaTransport Media { get; } = new();
     private long _resumeUntil;
+    private volatile bool _systemSuspended;
 #endif
     private bool _pending;
     private int _resumeSeconds;
@@ -40,6 +46,11 @@ public sealed partial class EarPause
         connections.Attached += OnAttached;
         connections.Detached += OnDetached;
         connections.Settings.HostSettingsChanged += OnHostSettingsChanged;
+#if PAIRSIDE_LIVE
+        // MicPipeline raises this with its lock held. Invalidate the broker
+        // watch without taking the wear lock, which can query Hands-Free state.
+        mic.CaptureChanged += active => { if (active) Media.ManualAction(); };
+#endif
     }
 
     private void OnHostSettingsChanged(ulong address, HostSettings settings)
@@ -68,11 +79,17 @@ public sealed partial class EarPause
             Kick();
         }
         session.Changed += OnChanged;
+#if PAIRSIDE_LIVE
+        session.CallAudioChanged += OnCallAudioChanged;
+#endif
     }
 
     private void OnDetached(AapSession session)
     {
         session.Changed -= OnChanged;
+#if PAIRSIDE_LIVE
+        session.CallAudioChanged -= OnCallAudioChanged;
+#endif
         lock (_lock)
         {
             if (_session == session)
@@ -104,7 +121,12 @@ public sealed partial class EarPause
             {
                 _sleepPending = state.SleepState == 1 && state.Status == SessionStatus.Ready &&
                     _connections.Settings.Get(session.Address).SleepPause;
+#if PAIRSIDE_LIVE
+                if (state.SleepState == 1) _forget = "AirPods reported sleep";
+                if (_sleepPending || _forget is not null) Kick();
+#else
                 if (_sleepPending) Kick();
+#endif
             }
             bool on = state.EarDetection == true;
             if (_earDetectionOn && !on)
@@ -115,13 +137,50 @@ public sealed partial class EarPause
             _earDetectionOn = on;
             if ((change & DeviceChange.Ear) != 0)
             {
-                _latest = EarPlaybackPolicy.Count(state.PrimaryEar, state.SecondaryEar,
+                int count = EarPlaybackPolicy.Count(state.PrimaryEar, state.SecondaryEar,
                     Models.FromModelNumber(state.ModelNumber)?.SingleBattery == true);
+#if PAIRSIDE_LIVE
+                if (count != _latest)
+                {
+                    _firstBudReturned = _latest == 0 && count == 1;
+                    // A queued removal must not rearm resume after a manual
+                    // pause, even if Windows still reports Playing.
+                    _manualActionAtWearChange = Media.ManualActionRevision;
+                }
+#endif
+                _latest = count;
                 if (_latest == Unknown) _forget = "wear state unavailable";
                 Kick();
             }
         }
     }
+
+#if PAIRSIDE_LIVE
+    private void OnCallAudioChanged(bool active)
+    {
+        if (!active) return;
+        lock (_lock)
+        {
+            _forget = "call audio began";
+            Kick();
+        }
+    }
+
+    internal void OnSystemSuspend()
+    {
+        lock (_lock)
+        {
+            _systemSuspended = true;
+            _latest = Unknown;
+            _reset = true;
+            _sleepPending = false;
+            _forget = "Windows suspended";
+            Kick();
+        }
+    }
+
+    internal void OnSystemResume() => _systemSuspended = false;
+#endif
 
     // Under _lock.
     private void Kick()
@@ -152,6 +211,13 @@ public sealed partial class EarPause
                 _forget = null;
                 session = _session;
                 count = _latest;
+#if PAIRSIDE_LIVE
+                // During Pause, a second removal and a return can both arrive
+                // before we run again. Keep the 0 -> 1 edge even if the last
+                // applied count was also 1. Normal resume checks still apply.
+                if (_firstBudReturned && count == 1 && _applied != Unknown) _applied = 0;
+                _firstBudReturned = false;
+#endif
                 if (count > 0 && count > _applied)
                 {
                     // A bud returned. The worker checks the deadline before it sends Play.
@@ -189,7 +255,7 @@ public sealed partial class EarPause
             !_connections.Settings.Get(session.Address).SleepPause || session.CallAudio ||
             _mic.HandsFreeInUse || _mic.Status != MicStatus.NotActive) return false;
 #if PAIRSIDE_LIVE
-        return true; // The player-specific output is checked immediately before pause.
+        return !_systemSuspended && !_mic.Capturing;
 #else
         return DefaultOutputWatcher.wpn_audio_is_default_output(session.Address) == 1;
 #endif
@@ -198,11 +264,11 @@ public sealed partial class EarPause
     private async Task PauseForSleepAsync(AapSession session)
     {
         if (!CanPauseForSleep(session)) return;
-        Forget("AirPods reported sleep");
 #if PAIRSIDE_LIVE
-        if (await _earMedia.PauseAsync(session.Address, () => CanPauseForSleep(session), remember: false).ConfigureAwait(false))
+        if (await Media.PauseAsync(session.Address, () => CanPauseForSleep(session), remember: false, sleep: true).ConfigureAwait(false))
             Log.Info("earpause", "AirPods reported sleep: paused their media player");
 #else
+        Forget("AirPods reported sleep");
         await Task.CompletedTask;
         wpn_media_pause_all();
         wpn_media_forget();
@@ -229,10 +295,12 @@ public sealed partial class EarPause
         }
         _pending = false;
 #if PAIRSIDE_LIVE
-        bool resumed = await _earMedia.ResumeAsync(session.Address, () =>
+        bool resumed = await Media.ResumeAsync(session.Address, () =>
         {
+            // While Windows verifies the paused player the other bud can also
+            // return. Requiring the exact intermediate count loses both reports.
             lock (_lock) return _forget is null && _resumeSeconds > 0 && Environment.TickCount64 < _resumeUntil &&
-                CanControl(session, count);
+                CanControl(session, count, returning: true);
         }).ConfigureAwait(false);
         Log.Info("earpause", $"{what}: {(resumed ? "resumed paused AirPods player" : "resume skipped")}");
 #else
@@ -247,23 +315,26 @@ public sealed partial class EarPause
 #endif
     }
 
-    // Never plays: pauses whatever is playing, and at 0 in ear starts the resume window.
+    // A second removal while already paused must not extend the original deadline.
     private async Task OnRemovedAsync(AapSession session, string what, int count)
     {
 #if PAIRSIDE_LIVE
+        if (_pending && Media.HasPendingPause) return;
         if (CanControl(session, count))
         {
             int seconds = EarPlaybackPolicy.Window(_connections.Settings.Get(session.Address).EarResumeSeconds);
-            bool paused = await _earMedia.PauseAsync(session.Address, () => CanControl(session, count), remember: seconds > 0).ConfigureAwait(false);
+            bool paused = await Media.PauseAsync(session.Address, () => CanControl(session, count), remember: seconds > 0).ConfigureAwait(false);
             if (paused && seconds > 0)
             {
                 _resumeUntil = Environment.TickCount64 + seconds * 1000L;
+                Media.ShowWindow(session.Address, DateTimeOffset.UtcNow.AddSeconds(seconds).ToUnixTimeMilliseconds());
                 lock (_lock) StartTimer(TimeSpan.FromSeconds(seconds));
             }
             if (seconds == 0) return;
             _pending |= paused;
-            Log.Info("earpause", $"{what}: {(paused ? "paused AirPods player" : "no unambiguous AirPods player to pause")}");
+            Log.Info("earpause", $"{what}: {(paused ? "paused AirPods player" : "pause skipped")}");
         }
+        else if (_mic.Capturing || _mic.HandsFreeInUse || session.CallAudio) Media.Report(session.Address, ConnectionEvent.Call);
 #else
         await Task.CompletedTask;
         if (CanAct(session, what))
@@ -295,14 +366,20 @@ public sealed partial class EarPause
         {
             StopTimer();
         }
+#if PAIRSIDE_LIVE
+        if (reason == WindowExpired && _pending)
+        {
+            if (_session is { } session && Media.HasPendingPause) Media.Report(session.Address, ConnectionEvent.Expired);
+            Media.ExpireWindow();
+        }
+        else Media.Forget();
+#endif
         if (!_pending)
         {
             return;
         }
         _pending = false;
-#if PAIRSIDE_LIVE
-        _earMedia.Forget();
-#else
+#if !PAIRSIDE_LIVE
         wpn_media_forget();
 #endif
         Log.Info("earpause", $"{reason}: paused sessions forgotten (no resume)");
@@ -337,17 +414,22 @@ public sealed partial class EarPause
                 return;
             }
             StopTimer();
-            _forget = "resume window expired";
+            _forget ??= WindowExpired;
             Kick();
         }
     }
 
 #if PAIRSIDE_LIVE
-    private bool CanControl(AapSession session, int count)
+    private bool CanControl(AapSession session, int count, bool returning = false)
     {
         lock (_lock)
         {
-            return _session == session && _latest == count && _earDetectionOn && session.State.Status == SessionStatus.Ready &&
+            // The manager clears Session before awaiting disposal and raising Detached.
+            return _session == session && _connections.Session == session &&
+                (returning ? _latest >= count : _latest == count && !_firstBudReturned &&
+                    _manualActionAtWearChange == Media.ManualActionRevision) &&
+                _earDetectionOn && session.State.Status == SessionStatus.Ready &&
+                _forget is null && !_systemSuspended && (!returning || session.State.SleepState != 1) &&
                 !session.CallAudio && !_mic.HandsFreeInUse && !_mic.Capturing;
         }
     }

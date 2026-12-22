@@ -19,4 +19,17 @@ internal static class BluetoothServiceIdentity
     public const string MicSerialPrefix = "WPODS";
 #endif
     public const string ServiceKey = @"SYSTEM\CurrentControlSet\Services\" + ServiceName;
+
+    // A USB instance path can include a serial or a machine-specific suffix. The
+    // only part a support report needs is the public vendor/product number.
+    public static string? RadioModel(string? instance)
+    {
+        if (instance == null || !instance.StartsWith(@"USB\VID_", StringComparison.OrdinalIgnoreCase)
+            || instance.Length < 21 || !instance.AsSpan(12, 5).Equals("&PID_", StringComparison.OrdinalIgnoreCase)
+            || (instance.Length > 21 && instance[21] is not ('&' or '\\'))) return null;
+        var vid = instance.AsSpan(8, 4);
+        var pid = instance.AsSpan(17, 4);
+        if (vid.ContainsAnyExcept("0123456789abcdefABCDEF") || pid.ContainsAnyExcept("0123456789abcdefABCDEF")) return null;
+        return $"{vid}:{pid}".ToUpperInvariant();
+    }
 }

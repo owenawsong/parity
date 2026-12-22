@@ -8,7 +8,9 @@ internal sealed partial class TrayApp
 {
     private bool _micSetupRequested;
     private int _micWatchRequest;
+    private bool _micWatchCalls;
     private MicSetupWatch? _micSetupWatch;
+    private MicSetupWatch? _minimizedMicWatch;
     private readonly System.Windows.Forms.Timer _micSetupTimer = new() { Interval = 125 };
 
     private sealed class MicSetupWatch(int request)
@@ -18,10 +20,12 @@ internal sealed partial class TrayApp
         internal int Peak = -1;
         internal int Revision;
         internal ListenInputMeter? ListenMeter;
-        internal ListenInputMeter? CallsMeter;
-        internal ListenInputMeter? TargetMeter;
+        internal ListenInputMeter? SelectedMeter;
+        internal int MeterRevision = -1;
         internal int CapturedMs, CaptureDb = -60;
         internal bool SettingDefault;
+        internal int CallRevision;
+        internal (string Applied, string Original)? CallUndo;
         internal string? CheckEndpoint;
         internal bool TestingCallsDefault;
         internal bool TestingHardwareMic;
@@ -37,8 +41,13 @@ internal sealed partial class TrayApp
         internal int CheckRequest;
         internal AapSession? CheckSession;
         internal int CheckPeak = -1;
+        internal volatile bool CollectingSample;
         internal MicCheck.Recording? Sample;
+        internal AapSession? SamplePair;
+        internal CancellationTokenSource? ChannelCheck;
         internal bool SampleUsedParityMic;
+        internal long? SampleCaptureClosedAt;
+        internal AapSession? LastCapturePair;
         internal readonly MicSampleOutput.PlaybackOwner SamplePlayer = new();
         internal Task SamplePlayback = Task.CompletedTask;
         internal volatile bool FinishSample;
@@ -63,7 +72,7 @@ internal sealed partial class TrayApp
                 peak = Math.Max(peak, Math.Abs((int)sample));
             }
             RecordPeak(ref Peak, peak);
-            if (Volatile.Read(ref Check) is not null) RecordPeak(ref CheckPeak, peak);
+            if (CollectingSample) RecordPeak(ref CheckPeak, peak);
         }
 
         private static void RecordPeak(ref int bucket, int value)
@@ -87,11 +96,13 @@ internal sealed partial class TrayApp
         string? CallsId, string? TargetId, bool DefaultInput, bool DefaultCalls, bool CallsMuted,
         bool TargetMuted, bool SettingDefault, string? RouteError, string? Fault,
         MixerDevice[] Sources, string? Monitoring, bool CanMonitor, string? ListenStatus, MicLevels Levels,
-        string? CallsOutput, AudioEndpoints.MicrophoneUse[] AppInputs, MixerDevice[] SampleOutputs);
+        string? CallsOutput, AudioEndpoints.MicrophoneUse[] AppInputs, MixerDevice[] SampleOutputs, string? UndoInput);
 
     private void UpdateMicSetupWatch()
     {
-        bool needed = _micSetupRequested && _mainShown && _main is { WindowState: not FormWindowState.Minimized };
+        bool watching = _micSetupRequested && _mainShown && _main != null;
+        if (!watching || _minimizedMicWatch?.Request != _micWatchRequest) _minimizedMicWatch = null;
+        bool needed = watching && _main!.WindowState != FormWindowState.Minimized;
         if (needed ? _micSetupWatch?.Request == _micWatchRequest : _micSetupWatch == null)
         {
             return;
@@ -100,16 +111,32 @@ internal sealed partial class TrayApp
         {
             _micSetupTimer.Stop();
             _mic.Written -= old.Observe;
+            // Minimize leaves this page mounted. Its request still needs a terminal
+            // reply, since retiring the watch suppresses all late worker messages.
+            bool minimized = watching && !needed && old.Request == _micWatchRequest;
+            if (minimized && old.Check != null && old.CheckRequest > 0)
+                PostMicCheck(_main!.Pane, old.CheckRequest, "idle");
             _micSetupWatch = null;
             old.Check?.Cancel();
-            old.SamplePlayer.Cancel();
+            var stopped = old.SamplePlayer.Cancel();
             old.ListenMeter?.Dispose();
-            old.CallsMeter?.Dispose();
-            old.TargetMeter?.Dispose();
+            old.SelectedMeter?.Dispose();
             _mixer.StopMonitor();
+            if (minimized && old.Sample != null)
+            {
+                if (stopped is { } playback)
+                    PostMicSamplePlayback(_main!.Pane, old.CheckRequest, playback.Revision, playback.PositionMs, false, playback.Channels);
+                // Keep the completed take for this page. Resume with fresh meters
+                // and routes and no active playback or monitoring.
+                old.ListenMeter = old.SelectedMeter = null;
+                old.Previous = null;
+                old.RefreshAfter = 0;
+                _minimizedMicWatch = old;
+            }
         }
         if (!needed) return;
-        var watch = new MicSetupWatch(_micWatchRequest);
+        var watch = _minimizedMicWatch ?? new MicSetupWatch(_micWatchRequest);
+        _minimizedMicWatch = null;
         _micSetupWatch = watch;
         _mic.Written += watch.Observe;
         _micSetupTimer.Start();
@@ -125,6 +152,10 @@ internal sealed partial class TrayApp
         int revision = DefaultOutputWatcher.EndpointRevision;
         AapSession? session = _connections.Session;
         ulong address = session?.Address ?? 0;
+        if (watch.ChannelCheck is { } channels && watch.SamplePlayer.IsCurrent(channels) &&
+            (watch.SamplePair != session || session?.State.Status != SessionStatus.Ready ||
+                session.CallAudio || _mic.HandsFreeInUse || _mixer.MonitorSource != null || watch.SettingDefault))
+            channels.Cancel();
         if (watch.CheckSession is { } checkedSession && (session != checkedSession || session.State.Status != SessionStatus.Ready))
         {
             watch.StopCheck("disconnected");
@@ -133,9 +164,11 @@ internal sealed partial class TrayApp
         {
             if (address != watch.Address)
             {
+                if (watch.Sample != null) PostMicCheck(main.Pane, watch.CheckRequest, "idle");
                 watch.Sample = null;
                 watch.SamplePlayer.Cancel();
                 watch.RouteError = null;
+                watch.CallUndo = null;
                 watch.Routes = null;
                 watch.Target = null;
                 watch.TargetMuted = null;
@@ -145,7 +178,7 @@ internal sealed partial class TrayApp
             watch.Revision = revision;
             watch.Address = address;
         }
-        if (!watch.ReadingNames && Environment.TickCount64 >= watch.RefreshAfter)
+        if (!watch.SettingDefault && !watch.ReadingNames && Environment.TickCount64 >= watch.RefreshAfter)
         {
             ReadMicSetupRoutes(watch, address);
         }
@@ -170,11 +203,6 @@ internal sealed partial class TrayApp
         string? monitorStatus = _mixer.MonitorStatus;
         string? monitoring = _mixer.MonitorSource;
         string? meteredEndpoint = monitoring == Mixer.EarbudMic ? null : monitoring;
-        if (watch.ListenMeter?.Endpoint != meteredEndpoint)
-        {
-            watch.ListenMeter?.Dispose();
-            watch.ListenMeter = meteredEndpoint is null ? null : new ListenInputMeter(meteredEndpoint);
-        }
         bool defaultCalls = session?.State.Status == SessionStatus.Ready && target is not null && target.Id == routes?.CommunicationsInput?.Id;
         string? callsId = routes?.CommunicationsInput?.Id;
         if (watch.Check is not null)
@@ -187,27 +215,26 @@ internal sealed partial class TrayApp
             else if (!watch.TestingHardwareMic && (session?.CallAudio == true || _mic.HandsFreeInUse))
                 watch.StopCheck("busy");
         }
-        if (watch.CallsMeter?.Endpoint != callsId)
-        {
-            watch.CallsMeter?.Dispose();
-            watch.CallsMeter = callsId is null ? null : new ListenInputMeter(callsId);
-        }
-        string? separateTarget = target?.Id != callsId ? target?.Id : null;
-        if (watch.TargetMeter?.Endpoint != separateTarget)
-        {
-            watch.TargetMeter?.Dispose();
-            watch.TargetMeter = separateTarget is null ? null : new ListenInputMeter(separateTarget);
-        }
-        var levels = new MicLevels(watch.CallsMeter?.Level,
-            target is null ? null : separateTarget is null ? watch.CallsMeter?.Level : watch.TargetMeter?.Level,
-            monitoring == Mixer.EarbudMic ? db : watch.ListenMeter?.Level,
+        var plan = MicMeterPlan.For(target?.Id, callsId, meteredEndpoint, _micWatchCalls,
+            watch.Check != null || watch.Sample != null);
+        bool invalidate = watch.MeterRevision != revision;
+        watch.MeterRevision = revision;
+        ListenInputMeter.Update(ref watch.SelectedMeter, plan.Selected, invalidate);
+        ListenInputMeter.Update(ref watch.ListenMeter, plan.SeparateMonitor, invalidate);
+        int? selected = watch.SelectedMeter?.Level;
+        var levels = new MicLevels(plan.Selected == callsId ? selected : null,
+            plan.Selected == target?.Id ? selected : null,
+            monitoring == Mixer.EarbudMic ? db : meteredEndpoint == null ? null :
+                plan.SeparateMonitor == null ? selected : watch.ListenMeter?.Level,
             watch.Check is null ? null : Volatile.Read(ref watch.CaptureDb), Volatile.Read(ref watch.CapturedMs));
         var status = new MicSetupStatus(routes?.Input?.Name, routes?.CommunicationsInput?.Name, routes?.Output?.Name,
             target?.Name, callsId, target?.Id, target is not null && target.Id == routes?.Input?.Id,
             defaultCalls, routes?.CommunicationsInput?.Muted == true, watch.TargetMuted == true,
             watch.SettingDefault, watch.RouteError, target?.OwnMic == true ? _mic.FaultCode : null,
             watch.Sources, monitoring, canMonitor, monitorStatus, levels,
-            routes?.CommunicationsOutput?.Name, watch.AppInputs, watch.SampleOutputs);
+            routes?.CommunicationsOutput?.Name, watch.AppInputs, watch.SampleOutputs,
+            watch.CallUndo is { } undo && callsId == undo.Applied &&
+                (undo.Original == target?.Id || watch.Sources.Any(d => d.Id == undo.Original)) ? undo.Original : null);
         if (watch.Previous == status)
         {
             return;
@@ -242,6 +269,7 @@ internal sealed partial class TrayApp
         w.WriteEndArray();
         w.WriteString("fault", status.Fault);
         w.WriteString("callsId", status.CallsId);
+        w.WriteString("undoInput", status.UndoInput);
         w.WriteString("targetId", status.TargetId);
         w.WriteBoolean("settingDefault", status.SettingDefault);
         w.WriteString("routeError", status.RouteError);
@@ -295,7 +323,7 @@ internal sealed partial class TrayApp
         {
             _mixer.StopMonitor();
         }
-        else if (watch.Check is null &&
+        else if (!watch.SettingDefault && watch.Check is null &&
             _connections.Session is { State.Status: SessionStatus.Ready, CallAudio: false } session && !_mic.HandsFreeInUse)
         {
             if (source == Mixer.EarbudMic && !Models.HasStereoMic(session.State.ModelNumber)) return;
@@ -310,8 +338,9 @@ internal sealed partial class TrayApp
         bool pinChanged = false;
         bool lookupFailed = false;
         int revision = watch.Revision;
+        int callRevision = watch.CallRevision;
         bool IsCurrent() => watch == _micSetupWatch && (_connections.Session?.Address ?? 0) == address &&
-            revision == DefaultOutputWatcher.EndpointRevision;
+            revision == DefaultOutputWatcher.EndpointRevision && callRevision == watch.CallRevision;
         string? PinnedInput() => watch.Check is not null && !watch.TestingCallsDefault ? watch.CheckEndpoint : null;
         try
         {
@@ -334,6 +363,8 @@ internal sealed partial class TrayApp
             if (!pinChanged && IsCurrent())
             {
                 (watch.Routes, watch.Target, watch.TargetMuted) = (snapshot.routes, snapshot.target, snapshot.muted);
+                if (watch.CallUndo is { } last && last.Applied != snapshot.routes.CommunicationsInput?.Id)
+                    watch.CallUndo = null;
                 if (!watch.AppInputs.SequenceEqual(snapshot.appInputs)) watch.AppInputs = snapshot.appInputs;
             }
         }
@@ -365,20 +396,37 @@ internal sealed partial class TrayApp
             inputs.FirstOrDefault(d => d.Id == callsId) ?? inputs.FirstOrDefault();
     }
 
-    private async void UseAirPodsForCalls(string endpoint)
+    private async void ChooseCallsInput(string endpoint, string? original, int request, bool undo)
     {
         if (_micSetupWatch is not { SettingDefault: false, Check: null } watch ||
-            _connections.Session is not { State.Status: SessionStatus.Ready } session ||
-            watch.Address != session.Address || watch.Target?.Id != endpoint || watch.Routes is not { } routes) return;
+            watch.Request != request || _connections.Session is not { State.Status: SessionStatus.Ready } session ||
+            watch.Address != session.Address || watch.Routes is not { } routes) return;
+        bool isPair = watch.Target?.Id == endpoint;
+        bool CanApply() => !_exiting && _micSetupWatch == watch && watch.Check == null &&
+            _connections.Session == session && session.State.Status == SessionStatus.Ready && !session.CallAudio &&
+            !_mic.HandsFreeInUse && _mixer.MonitorSource == null && watch.SamplePlayback.IsCompleted &&
+            (isPair ? watch.Target?.Id == endpoint : _mixer.Devices.Any(d => d.Id == endpoint &&
+                d.Flow == MixerFlow.Input && d.State == MixerState.Active && d.Pair == 0 && !d.OwnMic));
+        if (!CanApply() || !AudioEndpoints.CanSelectCallInput(routes.CommunicationsInput?.Id, original, endpoint,
+            watch.Target?.Id, watch.Sources.Any(d => d.Id == endpoint)) ||
+            (undo && (watch.CallUndo is not { } saved || saved.Applied != original || saved.Original != endpoint)))
+        {
+            watch.RouteError = session.CallAudio || _mic.HandsFreeInUse ? "call" : "changed";
+            watch.RefreshAfter = 0;
+            OnMicSetupTick(null, EventArgs.Empty);
+            return;
+        }
+        watch.CallRevision++;
         watch.SettingDefault = true;
         watch.RouteError = null;
         OnMicSetupTick(null, EventArgs.Empty);
         try
         {
-            string? original = routes.CommunicationsInput?.Id;
-            bool applied = await Task.Run(() => AudioEndpoints.SetPairCallsInput(endpoint, session.Address, original,
-                () => _connections.Session == session && session.State.Status == SessionStatus.Ready));
-            if (!applied) watch.RouteError = "failed";
+            bool applied = await Task.Run(() => AudioEndpoints.SetCallsInput(endpoint, session.Address, isPair, original, CanApply));
+            if (_connections.Session != session) return;
+            if (applied)
+                watch.CallUndo = !undo && original != null ? (endpoint, original) : null;
+            else watch.RouteError = "failed";
         }
         catch (Exception e) when (e is COMException or UnauthorizedAccessException or InvalidCastException)
         {
@@ -393,7 +441,7 @@ internal sealed partial class TrayApp
         }
     }
 
-    private async void RecordMicCheck(WebPane pane, string? endpoint, string? source, int request)
+    private async void RecordMicCheck(WebPane pane, string? endpoint, string? source, int request, string? trackId)
     {
         if (_micSetupWatch is not { } watch)
         {
@@ -438,7 +486,7 @@ internal sealed partial class TrayApp
         watch.Sample = null;
         watch.SamplePlayer.Cancel();
         Task previousPlayback = watch.SamplePlayback;
-        Func<bool>? inputReady = parityInput && !_mic.Capturing ? () => Volatile.Read(ref watch.CheckPeak) >= 0 : null;
+        long? priorClose = watch.LastCapturePair == session ? watch.SampleCaptureClosedAt : null;
         Interlocked.Exchange(ref watch.CheckPeak, -1);
         watch.TestingCallsDefault = callsDefault;
         watch.TestingHardwareMic = recordingPair && !parityInput;
@@ -455,11 +503,77 @@ internal sealed partial class TrayApp
         try
         {
             await previousPlayback;
-            MicCheck.Recording recorded = await Task.Run(() => MicCheck.Capture(endpoint, callsDefault, cancel.Token, (ms, db) =>
+            if (parityInput)
+                await MicSampleRelease.WaitAsync(() => _mic.GetSampleRelease(session), priorClose, cancel.Token);
+            cancel.Token.ThrowIfCancellationRequested();
+            bool openedParityMic = false;
+            async Task<MicCheck.Recording> Capture()
             {
-                Volatile.Write(ref watch.CapturedMs, ms);
-                Volatile.Write(ref watch.CaptureDb, db);
-            }, () => watch.FinishSample, inputReady));
+                cancel.Token.ThrowIfCancellationRequested();
+                openedParityMic = parityInput && !_mic.Capturing;
+                Func<bool>? inputReady = openedParityMic ? () => Volatile.Read(ref watch.CheckPeak) >= 0 : null;
+                long endedAt = 0;
+                try
+                {
+                    return await Task.Run(() =>
+                    {
+                        watch.CollectingSample = parityInput;
+                        try
+                        {
+                            return MicCheck.Capture(endpoint, callsDefault, cancel.Token, (ms, db) =>
+                            {
+                                Volatile.Write(ref watch.CapturedMs, ms);
+                                Volatile.Write(ref watch.CaptureDb, db);
+                            }, () => watch.FinishSample, inputReady);
+                        }
+                        finally
+                        {
+                            watch.CollectingSample = false;
+                            endedAt = Environment.TickCount64;
+                        }
+                    });
+                }
+                finally
+                {
+                    // Even a failed take can close the last WASAPI handle. An app that
+                    // opened it first may have left while this test was running.
+                    if (parityInput)
+                    {
+                        watch.LastCapturePair = session;
+                        watch.SampleCaptureClosedAt = endedAt;
+                    }
+                }
+            }
+#if PAIRSIDE_LIVE
+            var player = parityInput && trackId is { Length: > 0 } ? _nowPlaying?.TestPlayer(trackId) : null;
+            using var music = player is not null && session is not null
+                ? new MicTestMusic(session, () => !cancel.IsCancellationRequested && !_exiting &&
+                    _connections.Session == session && !_mic.HandsFreeInUse && _mixer.MonitorSource is null)
+                : null;
+            bool paused = music != null && await Task.Run(() => music.PauseAsync(player!,
+                () => !watch.FinishSample));
+            if (music != null) Log.Info("mic", paused ? "sample paused the same player" : "sample left player unchanged");
+            MicCheck.Recording recorded;
+            try
+            {
+                recorded = await Capture();
+            }
+            finally
+            {
+                // Stop WASAPI first. Never keep the mic open for the sake of music.
+                if (paused && !cancel.IsCancellationRequested)
+                {
+                    Reply("finishing");
+                    MicSampleRelease Read() => _mic.GetSampleRelease(session);
+                    await MicSampleRelease.WaitAsync(Read, watch.SampleCaptureClosedAt, cancel.Token);
+                    bool restored = await Task.Run(() => music!.RestoreAsync(
+                        () => (!openedParityMic || !_mic.Capturing) && !Read().HandoffPending));
+                    Log.Info("mic", restored ? "sample restored the same player" : "sample skipped automatic resume");
+                }
+            }
+#else
+            var recorded = await Capture();
+#endif
             cancel.Token.ThrowIfCancellationRequested();
             if (_micSetupWatch != watch) return;
             if (recordingPair && _connections.Session != session) { Reply("disconnected"); return; }
@@ -468,6 +582,7 @@ internal sealed partial class TrayApp
             string inputKind = parityInput ? "Parity mic" : watch.TestingHardwareMic ? "Hands-Free mic" : "Windows call input";
             Log.Info("mic", $"sound check ({inputKind}): Windows {(audible ? "received signal" : "reported silence")}, peak {recorded.PeakDb} dBFS, Pairside feed {sourcePeak} dBFS");
             watch.Sample = recorded;
+            watch.SamplePair = recordingPair ? session : null;
             watch.SampleUsedParityMic = parityInput;
             Reply(!audible && parityInput && sourcePeak > -45 ? "routeSilent" : recorded.Level, recorded);
         }
@@ -544,8 +659,9 @@ internal sealed partial class TrayApp
     private static bool IsActiveSampleOutput(MixerDevice device) =>
         device.Flow == MixerFlow.Output && device.State == MixerState.Active;
 
-    private void SetMicSamplePlayback(WebPane pane, int request, int revision, int position, bool play, string? endpoint)
+    private void SetMicSamplePlayback(WebPane pane, int request, int revision, int position, string action, string? endpoint)
     {
+        bool play = action != "pause", channels = action == "channels";
         if (_micSetupWatch is not { Sample: { } sample, Check: null } watch || watch.CheckRequest != request)
         {
             if (play)
@@ -553,6 +669,14 @@ internal sealed partial class TrayApp
                 Log.Info("mic", "sample replay skipped because the recording is no longer available");
                 PostMicSamplePlayback(pane, request, revision, position, false, true);
             }
+            return;
+        }
+        var pair = watch.SamplePair;
+        if (channels && (pair == null || pair != _connections.Session || pair.State.Status != SessionStatus.Ready ||
+            pair.CallAudio || _mic.HandsFreeInUse || watch.SettingDefault || _mixer.MonitorSource != null ||
+            !watch.SamplePlayback.IsCompleted || endpoint != null))
+        {
+            PostMicSamplePlayback(pane, request, revision, 0, false, true);
             return;
         }
         watch.SamplePlayer.Cancel();
@@ -569,13 +693,15 @@ internal sealed partial class TrayApp
             PostMicSamplePlayback(pane, request, revision, position, false, true);
             return;
         }
-        var cancellation = watch.SamplePlayer.Begin();
+        var cancellation = watch.SamplePlayer.Begin(revision, position, channels);
+        watch.ChannelCheck = channels ? cancellation : null;
         CancellationToken token = cancellation.Token;
         bool parityMic = watch.SampleUsedParityMic;
+        long? closedAt = watch.SampleCaptureClosedAt;
         Task previous = watch.SamplePlayback;
         void Report(int time, bool playing, bool failed = false) => _ui.Post(_ =>
         {
-            bool ownsPlayback = playing ? watch.SamplePlayer.IsCurrent(cancellation) : watch.SamplePlayer.Complete(cancellation);
+            bool ownsPlayback = playing ? watch.SamplePlayer.Progress(cancellation, time) : watch.SamplePlayer.Complete(cancellation);
             if (ownsPlayback && _micSetupWatch == watch && watch.Sample == sample)
                 PostMicSamplePlayback(pane, request, revision, time, playing, failed);
         }, null);
@@ -585,10 +711,20 @@ internal sealed partial class TrayApp
             try
             {
                 await previous.ConfigureAwait(false);
-                // A fast replay can overlap the earbuds' acknowledgement of STOP.
-                long releaseBy = Environment.TickCount64 + 450;
-                while (parityMic && _mic.WaitingForMicRelease && Environment.TickCount64 < releaseBy)
-                    await Task.Delay(25, token).ConfigureAwait(false);
+                if (parityMic)
+                    await MicSampleRelease.WaitAsync(() => _mic.GetSampleRelease(pair), closedAt, token).ConfigureAwait(false);
+                token.ThrowIfCancellationRequested();
+                if (pair is not null && (pair != _connections.Session || pair.State.Status != SessionStatus.Ready ||
+                    pair.CallAudio || _mic.HandsFreeInUse))
+                    throw new InvalidOperationException("AirPods changed during the microphone handoff.");
+                if (channels)
+                {
+                    if (pair != _connections.Session || pair!.CallAudio || _mic.HandsFreeInUse || _mic.GetSampleRelease(pair).HandoffPending)
+                        throw new InvalidOperationException("Stereo playback is busy.");
+                    MicSampleOutput.CheckChannels(pair.Address, token);
+                    Report(0, false);
+                    return;
+                }
                 MicSampleOutput.Play(sample.Wave, position, token, time =>
                 {
                     last = time;
@@ -602,7 +738,7 @@ internal sealed partial class TrayApp
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested)
             {
-                Report(position, false);
+                Report(position, false, channels);
             }
             catch (Exception error) when (error is COMException or InvalidCastException or InvalidOperationException or
                 ArgumentException or UnauthorizedAccessException)

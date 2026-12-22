@@ -91,6 +91,49 @@ internal sealed class SpotifyRouting
         return Same(policy.Read(pid, 1), Interface(endpoint)) && Same(policy.Read(pid, 0), Interface(endpoint));
     }
 
+    internal sealed record EarOutput(
+        int ProcessId, string Identity, string Endpoint, AudioEndpoints.SpatialRoute? Spatial, EarOutputRoles Original)
+    {
+        internal bool StillMatches()
+        {
+            if (!SpatialApp.SameIdentity(Identity, SpatialApp.IdentityOf(ProcessId))) return false;
+            if (Spatial is not null && Spatial != AudioEndpoints.SpotifyRoute) return false;
+            if (!AudioEndpoints.ActivePlaybackIds().Contains(Endpoint, StringComparer.OrdinalIgnoreCase)) return false;
+            return Original.Matches(ReadEarOutput(ProcessId));
+        }
+    }
+
+    internal static EarOutput? CaptureEarOutput(ulong address, AudioEndpoints.PlayerStream stream)
+    {
+        if (stream.ProcessId <= 0 || stream.Endpoint is null || SpatialApp.IdentityOf(stream.ProcessId) is not { } identity) return null;
+        var spatial = AudioEndpoints.SpotifyRoute;
+        if (spatial?.Address != address || !Same(spatial.Endpoint, stream.Endpoint)) spatial = null;
+        try
+        {
+            var roles = ReadEarOutput(stream.ProcessId);
+            return roles.Uses(stream.Endpoint) ? new EarOutput(stream.ProcessId, identity, stream.Endpoint, spatial, roles) : null;
+        }
+        catch (COMException) { return null; }
+    }
+
+    internal sealed record EarOutputRoles(string? Console, string? Multimedia)
+    {
+        internal bool Uses(string endpoint) =>
+            Same(Console, Interface(endpoint)) || Same(Multimedia, Interface(endpoint));
+        internal bool Matches(EarOutputRoles now) => Same(Console, now.Console) && Same(Multimedia, now.Multimedia);
+    }
+
+    private static EarOutputRoles ReadEarOutput(int pid)
+    {
+        using var policy = new AppOutputPolicy();
+        string? Role(int role)
+        {
+            if (policy.Read(pid, role) is { } chosen) return chosen;
+            return AudioEndpoints.DefaultPlaybackRole(role) is { } endpoint ? Interface(endpoint) : null;
+        }
+        return new(Role(0), Role(1));
+    }
+
     private static Saved ReadSaved(SpatialApp app) =>
         JsonSerializer.Deserialize<Saved>(File.ReadAllText(Journal(app))) ?? throw new IOException("Invalid app output backup.");
 

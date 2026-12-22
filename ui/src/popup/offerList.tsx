@@ -1,11 +1,12 @@
-import { setText } from '../dom';
+import { setAttr, setText } from '../dom';
+import { deviceArtwork, finishArtworkKey, popupArtwork } from '../hardwareArt';
 import { t } from '../i18n';
-import { Glyph, Icon } from '../icons';
+import { Icon } from '../icons';
 import type { Batteries, DeviceId, Offer } from '../protocol';
 
 type OfferList = {
   el: HTMLDivElement;
-  render: (offers: Offer[]) => void;
+  render: (offers: Offer[], finishes: Record<string, string>) => void;
   first: () => HTMLButtonElement | null;
 };
 
@@ -13,6 +14,7 @@ type PickButton = {
   btn: HTMLButtonElement;
   name: HTMLSpanElement;
   meta: HTMLSpanElement;
+  art: HTMLImageElement;
 };
 
 const batteryMeta = (b: Batteries): string => {
@@ -61,13 +63,9 @@ export const createOfferList = (o: {
   const createPick = (offer: Offer): PickButton => {
     let name!: HTMLSpanElement;
     let meta!: HTMLSpanElement;
-    const model = offer.model && AIRPODS_LOCAL_POPUPS && Object.hasOwn(AIRPODS_LOCAL_POPUPS, offer.model)
-      ? AIRPODS_LOCAL_POPUPS[offer.model] : null;
-    const art = model ? document.createElement('img') : Glyph({ name: offer.art === 'max' ? 'max' : 'pair' });
-    if (model && art instanceof HTMLImageElement) {
-      art.src = model.standard.poster;
-      art.alt = '';
-    }
+    const art = new Image();
+    art.alt = '';
+    art.draggable = false;
     const btn = (
       <button
         type="button"
@@ -100,12 +98,12 @@ export const createOfferList = (o: {
       </button>
     ) as HTMLButtonElement;
 
-    return { btn, name, meta };
+    return { btn, name, meta, art };
   };
 
   return {
     el,
-    render: (offers) => {
+    render: (offers, finishes) => {
       const n = offers.length;
       /* Keyed by offer id so a still-present button keeps its focus. A removed focused button hands focus to the pick
          now at its position, or to the last pick. */
@@ -135,8 +133,15 @@ export const createOfferList = (o: {
         }
         const name = offer.name.trim() || offer.model || t('home.yourAirPods');
         const meta = batteryMeta(offer.batteries);
+        const finish = finishes[offer.id];
+        const key = finishArtworkKey(offer.model ?? '', finish);
+        const model = popupArtwork && Object.hasOwn(popupArtwork, key) ? popupArtwork[key] : null;
+        const variant = offer.batteries.case?.charging ? model?.charging ?? model?.standard : model?.standard;
+        const hardware = deviceArtwork(offer, false, finish);
+        setAttr(pick.art, 'src', variant?.poster ?? hardware.headphone ?? hardware.right ?? null);
         setText(pick.name, name);
         setText(pick.meta, meta || (offer.model !== name ? offer.model ?? '' : ''));
+        setAttr(pick.btn, 'title', [name, meta].filter(Boolean).join('\n'));
         if (at !== pick.btn) {
           picks.insertBefore(pick.btn, at);
           if (pick.btn === active) {

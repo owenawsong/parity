@@ -8,6 +8,11 @@ declare module '*.ogg' {
   export default bytes;
 }
 
+declare module '*.bin' {
+  const bytes: Uint8Array<ArrayBuffer>;
+  export default bytes;
+}
+
 declare const PRO3_HOME_ART: HardwareArtwork | null;
 type HardwareArtwork = { left?: string; right?: string; case?: string; caseCharging?: string; caseOpen?: string; headphone?: string };
 declare const AIRPODS_MODEL_ART: Record<string, HardwareArtwork>;

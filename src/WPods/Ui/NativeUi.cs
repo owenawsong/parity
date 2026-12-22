@@ -88,6 +88,25 @@ internal static unsafe partial class NativeUi
     [return: MarshalAs(UnmanagedType.Bool)]
     public static partial bool ReleaseCapture();
 
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool IsWindowVisible(nint window);
+
+    [LibraryImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static partial bool ShowWindow(nint window, int command);
+
+    public static void RevealIfHidden(nint window)
+    {
+        // A launcher can override the first ShowWindow with SW_HIDE. The form's
+        // managed Visible property can then be true while its HWND is still hidden.
+        const int swShow = 5;
+        if (!IsWindowVisible(window))
+        {
+            _ = ShowWindow(window, swShow);
+        }
+    }
+
     [LibraryImport("user32.dll", EntryPoint = "SendMessageW")]
     public static partial nint SendMessage(nint hwnd, int msg, nint wParam, nint lParam);
 

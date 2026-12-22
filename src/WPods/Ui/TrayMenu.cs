@@ -11,6 +11,7 @@ internal static unsafe partial class TrayMenu
     public const int Open = 1;
     public const int Startup = 2;
     public const int Quit = 3;
+    public const int Playback = 4;
 
     private const uint MfString = 0x0000;
     private const uint MfChecked = 0x0008;
@@ -58,12 +59,13 @@ internal static unsafe partial class TrayMenu
     }
 
     /// <summary>Shows the menu at the cursor and returns the chosen command (0 = dismissed).</summary>
-    public static int Show(nint owner, string open, string startup, bool startupChecked, string quit)
+    public static int Show(nint owner, string open, string startup, bool startupChecked, string quit, string? playback = null)
     {
         nint menu = CreatePopupMenu();
         try
         {
             AppendMenu(menu, MfString, Open, open);
+            if (playback != null) AppendMenu(menu, MfString, Playback, playback);
             AppendMenu(menu, MfString | (startupChecked ? MfChecked : 0), Startup, startup);
             AppendMenu(menu, MfSeparator, 0, null);
             AppendMenu(menu, MfString, Quit, quit);

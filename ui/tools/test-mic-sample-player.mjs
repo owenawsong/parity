@@ -37,8 +37,12 @@ const result = await build({
         let failed = false;
         const player = createSamplePlayer(() => {}, () => { failed = true; });
         player.setSample(btoa(String.fromCharCode(...bytes)), 100);
+        const pending = player.toggle();
+        player.pause();
+        await pending;
+        if (player.playing || failed) throw new Error('Pending replay survived Pause');
         await player.toggle();
-        if (failed) throw new Error('Could not start the sample player');
+        if (failed || !player.playing) throw new Error('Could not start the sample player');
         const rendered = await graph.startRendering();
         const left = rendered.getChannelData(0);
         const right = rendered.getChannelData(1);

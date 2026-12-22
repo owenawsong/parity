@@ -69,9 +69,9 @@ if (reattached.RememberedSettings.ListeningMode != Off)
 
 Console.WriteLine("Listening mode replays passed.");
 
-static byte[] Identify(string model, string build) =>
+static byte[] Identify(string model, string build, string name = "Test AirPods") =>
     [4, 0, 4, 0, 0x1D, 0, 0, 0, 0, 0, 0,
-        .. Encoding.UTF8.GetBytes($"Test AirPods\0{model}\0Vendor\0redacted\0{build}")];
+        .. Encoding.UTF8.GetBytes($"{name}\0{model}\0Vendor\0redacted\0{build}")];
 
 var identified = new DeviceState(0, 0, PodSettings.None);
 Aap.Apply(Identify("A3063", "91.3431046004000000.29\0"), identified);
@@ -116,6 +116,60 @@ foreach (var (model, supported) in modeSets)
         throw new InvalidOperationException($"Opt-in to Off failed for {model}");
 }
 Console.WriteLine("Listening mode capability matrix passed for 13 model variants.");
+
+var productModels = new (ushort ProductId, string Number, string Name, bool SingleBattery)[]
+{
+    (0x200A, "A2096", "AirPods Max 1", true),
+    (0x201F, "A3184", "AirPods Max 1", true),
+    (0x202D, "A3454", "AirPods Max 2", true),
+    (0x2014, "A2931", "AirPods Pro 2", false),
+    (0x2024, "A3047", "AirPods Pro 2", false),
+    (0x2030, "A3439", "AirPods 5", false),
+    (0x2032, "A3439", "AirPods 5", false),
+    (0x2036, "A3531", "AirPods 5", false),
+    (0x2037, "A3531", "AirPods 5", false),
+};
+foreach (var (productId, number, name, singleBattery) in productModels)
+{
+    string? inferred = Models.ModelNumberOf(productId);
+    AirPodsModel? model = Models.FromProximityId(productId);
+    if (inferred != number || model is null || model.Name != name || model.SingleBattery != singleBattery
+        || Models.FromModelNumber(inferred) != model)
+    {
+        throw new InvalidOperationException($"Incorrect model fallback for product ID 0x{productId:X4}.");
+    }
+}
+
+string? maxNumber = Models.ModelNumberOf(0x202D);
+var max = new DeviceState(0, Models.FromModelNumber(maxNumber)!.Capabilities, PodSettings.None) { ModelNumber = maxNumber };
+byte[] incompleteIdentity = Identify("A3454", "8E258\0");
+int modelOffset = Array.IndexOf(incompleteIdentity, (byte)0, 11) + 1;
+if (Aap.Apply(incompleteIdentity.AsSpan(0, modelOffset + 2), max) != DeviceChange.None
+    || Aap.Apply(Identify(" ", ""), max) != DeviceChange.None
+    || max.ModelNumber != "A3454" || !max.SupportsListeningMode(Adaptive))
+{
+    throw new InvalidOperationException("An incomplete identity report discarded the product-ID baseline.");
+}
+Aap.Apply(Identify("A3184", "7E108\0"), max);
+if (max.ModelName != "AirPods Max 1" || !max.SupportsListeningMode(Off) || max.SupportsListeningMode(Adaptive))
+    throw new InvalidOperationException("A full identity report must replace the inferred model baseline.");
+
+const ushort unrecognizedProductId = 0x20FF;
+if (Models.ModelNumberOf(unrecognizedProductId) is not null || Models.FromProximityId(unrecognizedProductId) is not null)
+    throw new InvalidOperationException("An unrecognized product ID must have no model baseline.");
+var unknown = new DeviceState(0, 0, PodSettings.None);
+Aap.Apply(Identify("A9999", "9A350\0", "AirPods Pro 3"), unknown);
+Aap.Apply(Aap.Setting(Aap.ListeningModeId, 0), unknown);
+Aap.Apply(Aap.Setting(Aap.AdaptiveStrengthId, byte.MaxValue), unknown);
+if (unknown.ModelName != "AirPods" || unknown.Capabilities != DeviceCapabilities.None)
+    throw new InvalidOperationException("An editable name or invalid setting must not assign capabilities.");
+Aap.Apply(Aap.Setting(Aap.AdaptiveStrengthId, 50), unknown);
+if (!unknown.SupportsListeningMode(Adaptive) || !unknown.SupportsListeningMode(Off)
+    || unknown.ListeningMode is not null || unknown.HeartRateSupported)
+{
+    throw new InvalidOperationException("A valid balance report must discover Adaptive without inventing a current mode or other features.");
+}
+Console.WriteLine("Model fallbacks and capability discovery passed.");
 
 var advertisement = new byte[27];
 var leftDocked = new PodBatteries(new Battery(88, BatteryStatus.Charging), new Battery(87, BatteryStatus.Discharging), default, default);
@@ -169,6 +223,26 @@ if (Proximity.TryReadCaseBroadcast(CasePacket("2920093D65DD510B0000000045831600"
 if (Proximity.TryReadCaseBroadcast([0x07, 0x11, 0x06], caseKey, out _, out _))
     throw new InvalidOperationException("A truncated case broadcast was accepted.");
 Console.WriteLine("Verified Pro 3 case batteries from encrypted captures, including closed lid, empty slots, and pair isolation.");
+
+var frames = new CaseFrameHistory();
+var docked = CasePacket("29200A3DDEDD510B000E0000B6841600");
+var empty = CasePacket("2920093DFFFF510B0000000040831600");
+var sameCharge = CasePacket("2920093DFFFF510B0000000041831600");
+if (frames.Accept([0x07, 0x11, 0x06]) || !frames.Accept(docked) || frames.Accept(docked.ToArray()))
+    throw new InvalidOperationException("A malformed or repeated case packet was treated as a fresh battery sample.");
+if (!frames.Accept(empty) || frames.Accept(docked) || frames.Accept(empty))
+    throw new InvalidOperationException("Duplicate case frames could restore stale charging slots or timestamps.");
+if (!frames.Accept(sameCharge) || !frames.Accept(CasePacket("2920093DFFFF510B0000000000000000")))
+    throw new InvalidOperationException("A fresh frame with unchanged levels or a reset counter was discarded.");
+if (!new CaseFrameHistory().Accept(empty))
+    throw new InvalidOperationException("Case freshness leaked across pair or key changes.");
+for (int i = 0; i < 24; i++)
+{
+    var frame = CasePacket($"2920093DFFFF510B00000000FF{i:X2}0000");
+    if (!frames.Accept(frame) || frames.Accept(frame))
+        throw new InvalidOperationException("Case freshness failed when the recent packet history wrapped.");
+}
+Console.WriteLine("Case freshness passed immediate and delayed repeats, unchanged levels, reset counters and history wrap.");
 
 namespace WPods.Core
 {

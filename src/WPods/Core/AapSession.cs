@@ -75,6 +75,9 @@ public sealed class AapSession : IAsyncDisposable
     // Both fields are guarded by _stateLock. The revision also covers reports arriving during a write.
     private OnboardEq? _lastWrittenCustomEq;
     private int _customEqReportRevision;
+    // Limit bursts from quick mode changes, A/B comparisons and previews.
+    private const int CustomEqIntervalMs = 220;
+    private long _nextCustomEqWrite;
     // Settings writes run on the save task, never on the read loop (which also carries mic audio) or under _stateLock.
     // One pending save per kind, so a burst is one write and the last value wins. Guarded by _saveLock.
     private readonly Lock _saveLock = new();
@@ -295,30 +298,44 @@ public sealed class AapSession : IAsyncDisposable
     // Some AirPods report only on attach. Accept reports through the normal reader and keep the channel open.
     internal async ValueTask<bool> WriteCustomEqAsync(OnboardEq eq, CancellationToken queueWait)
     {
-        await _writeGate.WaitAsync(queueWait).ConfigureAwait(false);
-        try
+        while (true)
         {
-            int reportRevision;
-            lock (_stateLock)
+            int delay;
+            await _writeGate.WaitAsync(queueWait).ConfigureAwait(false);
+            try
             {
-                queueWait.ThrowIfCancellationRequested();
-                if (_life.IsCancellationRequested || _readLoop.IsCompleted ||
-                    State.Status != SessionStatus.Ready || State.CustomEq is null) return false;
-                if (_lastWrittenCustomEq == eq) return true;
-                _lastWrittenCustomEq = null;
-                reportRevision = _customEqReportRevision;
+                int reportRevision;
+                lock (_stateLock)
+                {
+                    queueWait.ThrowIfCancellationRequested();
+                    if (_life.IsCancellationRequested || _readLoop.IsCompleted ||
+                        State.Status != SessionStatus.Ready || State.CustomEq is null) return false;
+                    if (_lastWrittenCustomEq == eq) return true;
+                    delay = (int)Math.Max(0, _nextCustomEqWrite - Environment.TickCount64);
+                    if (delay == 0) _lastWrittenCustomEq = null;
+                    reportRevision = _customEqReportRevision;
+                }
+
+                if (delay == 0)
+                {
+                    if (!await WriteLockedAsync(Aap.CustomEqPacket(eq), CancellationToken.None).ConfigureAwait(false)) return false;
+                    lock (_stateLock)
+                    {
+                        if (_life.IsCancellationRequested || _readLoop.IsCompleted) return false;
+                        _nextCustomEqWrite = Environment.TickCount64 + CustomEqIntervalMs;
+                        if (_customEqReportRevision == reportRevision || State.CustomEq == eq) _lastWrittenCustomEq = eq;
+                    }
+                    return true;
+                }
+            }
+            finally
+            {
+                _writeGate.Release();
             }
 
-            if (!await WriteLockedAsync(Aap.CustomEqPacket(eq), CancellationToken.None).ConfigureAwait(false)) return false;
-            lock (_stateLock)
-            {
-                if (_customEqReportRevision == reportRevision || State.CustomEq == eq) _lastWrittenCustomEq = eq;
-            }
-            return true;
-        }
-        finally
-        {
-            _writeGate.Release();
+            // Other controls keep the transport. A replacement may cancel this
+            // wait, and a disconnect or new report is checked again before send.
+            await Task.Delay(delay, queueWait).ConfigureAwait(false);
         }
     }
 

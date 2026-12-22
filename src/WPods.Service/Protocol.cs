@@ -13,6 +13,9 @@ namespace WPods.Service;
 ///         0 closed by the AirPods), then the pipe closes; 0x03 + u8 call audio (Hands-Free) starting or up (1) or
 ///         ended (0), sent before the call audio link is up, on change and on open.
 ///   Closing the pipe closes the channel.
+///   Alternatively, "HT" + u64 Bluetooth address requests a single read of the paired AirPods' hearing profile
+///   on a separate encrypted Classic ATT bearer. Reply: 0x28 + u32 Win32 error + profile bytes (success)
+///   or UTF-8 detail (failure), then pipe close. This operation accepts no setting writes.
 ///
 /// \\.\pipe\WPods.Mic - the virtual microphone "Headset (A2DP, &lt;AirPods name&gt;)". One client at a time.
 ///   app -> service: 0x10 + u64 address + u8 name source + UTF-8 name, on connect and on change. Source 1 = AirPods'
@@ -27,6 +30,8 @@ namespace WPods.Service;
 ///   service -> app: 0x22 + u8 UpdateStatus + u8 flags (1 auto-update on, 2 check finished)
 ///     + UTF-8 "installed\0available\0release notes URL\0error code" (fields empty when none). After connect and on change.
 ///   app -> service: 0x21 = retry the adapter takeover after the Guard handed it back.
+///   Parity only: 0x29 + i32 sequence + u64 address reads the last stereo restart on a live link.
+///   Reply: 0x2A + i32 sequence + u8 stage + i32 age ms + i32 elapsed ms. See StereoRecovery.
 ///   app -> service: 0x23 + u8 (1 on, 0 off) = auto-update; 0x24 = check for updates; 0x25 = update now;
 ///     0x26 = app started (a downloaded update installs then).
 /// </summary>
@@ -50,6 +55,7 @@ internal static class Protocol
     public const byte CheckUpdate = 0x24;
     public const byte UpdateNow = 0x25;
     public const byte AppStarted = 0x26;
+    public const byte HearingResult = 0x28;
 
     public const int MaxAapPacket = 1691;
     public const int MaxPcm = 65536;

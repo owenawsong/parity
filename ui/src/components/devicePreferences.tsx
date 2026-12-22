@@ -2,6 +2,7 @@ import { createSwitchRow, type SwitchRow } from './switchRow';
 import { setAttr, setChecked, setDisabled, setHidden, setText } from '../dom';
 import { post } from '../host';
 import { t, type LabelKey } from '../i18n';
+import type { IconName } from '../icons';
 import type { ToggleName } from '../protocol';
 import { capsOf, current, live } from '../state';
 import type { Ctx } from '../pages/page';
@@ -10,6 +11,7 @@ type FeatureKey = ToggleName;
 type FeatureDef = {
   key: FeatureKey;
   title: LabelKey;
+  icon: IconName;
   desc: LabelKey;
   descMax?: LabelKey;
   podSaved?: boolean;
@@ -18,18 +20,21 @@ type Feature = SwitchRow & { def: FeatureDef };
 const FEATURES: FeatureDef[] = [
   {
     key: 'earDetection',
+    icon: 'ear',
     title: 'features.ear',
     desc: 'features.earDesc',
     descMax: 'features.earDescMax',
   },
   {
     key: 'oneBudAnc',
+    icon: 'nc-anc',
     title: 'features.oneBud',
     desc: 'features.oneBudDesc',
     podSaved: true,
   },
   {
     key: 'allowOff',
+    icon: 'nc-off',
     title: 'features.allowOff',
     desc: 'features.allowOffDesc',
     descMax: 'features.allowOffDescMax',
@@ -53,9 +58,8 @@ export const createDevicePreferences = (ctx: Ctx, group: 'basic' | 'advanced') =
     const row = createSwitchRow({
       id: `f-${def.key}`,
       title: def.title,
-      icon: group === 'basic' ? 'ear' : undefined,
+      icon: def.icon,
       desc: null,
-      stack: true,
       checking: def.podSaved,
       onChange: (on) => {
         onFeature(def.key, on);

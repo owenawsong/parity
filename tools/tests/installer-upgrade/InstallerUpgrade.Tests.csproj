@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>disable</Nullable>
+    <StartupObject>UpgradeFixtures</StartupObject>
+    <FileVersion>0.20.0.0</FileVersion>
+    <!-- The production installer compiles against .NET Framework, where WebClient is supported. -->
+    <NoWarn>$(NoWarn);SYSLIB0014</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../installer/ParitySetup.cs" />
+    <Compile Include="../../../installer/SetupAppearance.cs" />
+    <Compile Include="../../../installer/AdapterCheck.cs" />
+    <Compile Include="../../../installer/BluetoothProvisioning.cs" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="10.0.0" />
+  </ItemGroup>
+</Project>

@@ -1,6 +1,6 @@
-# Parity 0.19 beta checklist
+# Parity 0.33 beta checklist
 
-Use the Parity 0.19.7 x64 Setup EXE from the [prerelease](https://github.com/owenawsong/parity/releases/tag/v0.19.7). The desktop app installs for the current user. The optional AirPods controls install Parity’s own Bluetooth service and reuse USB/IP if already installed and verified.
+Use the [0.33 candidate](release-0.33.md) on Windows 11 x64. Record the installer SHA-256 with the results so a retest uses the same build. The desktop app installs for the current user. The optional AirPods controls install Parity’s Bluetooth service and reuse USB/IP if already installed and verified. A local Owner Preview using WPods cannot verify the packaged Bluetooth service.
 
 ## Test setups
 
@@ -18,18 +18,40 @@ Record the AirPods firmware, Bluetooth adapter name and USB hardware ID, Windows
 2. Run Setup with full AirPods controls selected and decline administrator approval. Check that the desktop app still opens and the adapter is untouched.
 3. Run Setup again with approval. If a restart is required, check that Setup explains what remains and offers Close. Restart before pairing. Check the tray, Overview, and connection diagnostics. Pair a new set of AirPods, leave playback on speakers, then use the AirPods output action in Overview. Verify that a paired Bluetooth keyboard or mouse reconnects too.
 4. On a PC with WPods installed, confirm Setup offers desktop-only. Test migration by removing WPods through Windows first and adding Parity controls afterward.
-5. Update Parity and verify that its preferences and Start shortcut carry over.
-6. Uninstall from Installed apps. Verify that Parity restores the native Bluetooth adapter before removing the service, and that native Bluetooth playback still works after reboot. Check both choices for keeping and removing a Parity-installed USB/IP driver.
+5. Upgrade from 0.19.7. Verify the Start shortcut, tray preferences, and device selection. With the app idle, repeat the desktop update while Parity is open. Check that only one tray icon appears and the app opens from Start. Confirm the desktop and service versions separately.
+6. Test a second Windows account with the desktop app only while the first account uses Parity Bluetooth. At the shared-controls prompt check **Cancel** keeps both, then **No** removes only the second account’s app. Confirm the first account still has its controls.
+7. From the remaining account, uninstall from Installed apps and explicitly choose **Yes** at the shared-controls prompt. Verify that Parity restores the native Bluetooth adapter before removing the service, and that native Bluetooth playback still works after reboot. Check both choices for keeping and removing a Parity-installed USB/IP driver.
+
+## Music after a call
+
+Use both earbuds. Start with music playing quietly in Stereo. Verify both sides first and keep the volume untouched. Repeat the sequence below on the bundled Bluetooth service, then with spatial playback enabled. Run ten cycles per setup. Write down the side, the moment it changed, the length of any gap and whether it recovered on its own.
+
+1. Record for 5–8 seconds in Parity. Press Stop. Wait five seconds before playing the sample. Mark the recording, stop and replay separately.
+2. Repeat with browser dictation and a call app. Include a fast reopen and two apps sharing the mic. After one run, pause music deliberately. It must stay paused.
+3. Check **Troubleshooting → After mic use** within ten minutes. Preview the connection report. Check that it omits names, Bluetooth addresses and app titles. A successful restart or packet count cannot establish that you heard sound on both sides.
+4. Choose a separate input under **Microphone → Windows calls and playback**. Check the Windows communications input, music volume and playback device. Switch it back in Parity. Repeat, but change it elsewhere first. Parity must respect that newer selection.
+
+**Stop wider testing** if Bluetooth fails to return, a channel stays silent, volume jumps unexpectedly, or a call moves without permission. Record the trigger and follow the [recovery guide](bluetooth-compatibility.md#recovery).
 
 ## AirPods checks
 
 | Check | Expected behavior |
 | --- | --- |
+| Open from the tray | Start Parity at sign-in with its window hidden. Open the Start menu shortcut twice. Both launches must bring up the same visible window. Repeat after minimizing or closing to the tray, and after a launcher suppresses the first window. Background battery updates must leave a hidden window hidden. |
 | Nearby discovery and reconnect | Open the case, connect from the prompt, disconnect, then reconnect after sleeping the PC. Try at least one reconnect with the AirPods already paired. |
+| Bring audio to this PC | Try the tray action with a paired set, then with a second remembered set and no clear selection. Test a stale tray menu, manual disconnect, a new output choice during connection and an active microphone check. Confirm the selected pair, Windows media output and paused state. No repeated takeover attempts. |
+| Versions and updates | Check both channels in About. Try going offline, opening release notes and canceling. No downgrade, silent install, service restart or channel switch. |
 | Battery and charging | Verify each earbud and the case with the lid open. Close it with both buds out. Report whether there is a fresh broadcast or an aged last reading. Try one earbud in the case and verify the charging indicator. |
+| Both earbuds alert | Start with one earbud below 80%. Set **Both earbuds** to 80%. Check that a single earbud reaching the target is insufficient, then verify one notification when both report 80% or more. |
+| Pausing manually | Remove a bud and pause playback manually before reinserting it. Confirm the track stays paused. Then play it and check the next normal removal and return. |
+| Minimize during a mic test | Minimize while recording, restore and check that recording can start again. Repeat while replaying a completed take. The replay should stop and the sample should remain available on that page. |
 | Listening modes | Cycle the available modes quickly, then leave one selected for a few seconds. Confirm the setting in the earbuds and the UI. Check that the available modes match the model. |
 | Music and calls | Play music, start a call using the selected input, end the call, and check stereo playback afterward. If there is an issue, report the player's output, the call app's input, and how the route recovered. |
-| Microphone replay | With music playing, record a short AirPods sample. Check both earbuds during recording, after stopping, and during replay. If one ear goes quiet, note which ear, whether it recovers, and which sample output was selected. |
+| Microphone replay | With music playing, record for 5–8 seconds. Stop and wait 5 seconds before replay. Repeat three times, including once with a browser mic open. Check both ears during capture, after stopping, and during replay. Record which phase loses a channel and whether it recovers. |
+| Volume after wake | At a comfortable volume, reconnect after sleep. Before touching volume, compare the tray with the Windows mixer. Check that changing outputs mid-drag leaves the new output untouched. |
+| Automatic playback | With ear detection enabled, remove and replace one bud within the configured resume window. Check that a track you paused manually stays paused. |
+| Player changes | With Now Playing visible, skip tracks rapidly and switch between two players. Check the new cover and tray. Quit while the artwork is loading and verify the process exits. |
+| 7.1 speaker tour | Start the tour from a cold launch, then again while a player is open. Check that the highlighted dot advances with the spoken or audible position and clears on Stop. Record any delay between pressing Play and the first highlight. |
 | Device settings | Try an ear detection setting, stem action, or microphone side setting that the model exposes. Check the choice again after reconnecting. |
 
 Share results in a [compatibility report](https://github.com/owenawsong/parity/issues/new?template=adapter_report.yml). When a failure needs logs, attach a short excerpt with device addresses and personal names removed. Setup writes its app-install log under `%LOCALAPPDATA%\Pairside\setup.log`.

@@ -1,7 +1,7 @@
 import { setAttr, setClass, setDisabled, setHidden, setText } from '../dom';
 import { post } from '../host';
 import { labelsVersion, t } from '../i18n';
-import type { State } from '../protocol';
+import type { DeviceId, State } from '../protocol';
 import { capsOf, current, live, store } from '../state';
 import type { Ctx } from '../pages/page';
 
@@ -21,16 +21,22 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
   let strengthInput!: HTMLInputElement;
   let strengthNotice!: HTMLParagraphElement;
   let strengthValue!: HTMLSpanElement;
+  const feedback = <span class="wp-balance-feedback" aria-hidden="true" />;
   let strengthKey = '';
-  let strengthPointer: number | null = null;
+  let strengthPointer: { pointerId: number; id: DeviceId; connectionId: number } | null = null;
   let strengthPresets!: HTMLDivElement;
+  const dragMatches = (device: DeviceId | undefined, connectionId: number | undefined) =>
+    strengthPointer === null || strengthPointer.id === device && strengthPointer.connectionId === (connectionId ?? 0);
   const finishStrengthDrag = (event?: PointerEvent): void => {
-    if (strengthPointer !== null && (!event || strengthPointer === event.pointerId)) {
-      strengthPointer = null;
-      el.classList.remove('is-dragging');
-      strengthKey = '';
-      requestAnimationFrame(() => ctx.update('nc'));
-    }
+    const drag = strengthPointer;
+    if (!drag || event && drag.pointerId !== event.pointerId) return;
+    el.classList.remove('is-dragging');
+    strengthKey = '';
+    // The range's change event follows pointerup. Keep its original connection through the release.
+    requestAnimationFrame(() => {
+      if (strengthPointer === drag) strengthPointer = null;
+      ctx.update('nc');
+    });
   };
   window.addEventListener('pointerup', finishStrengthDrag, true);
   window.addEventListener('pointercancel', finishStrengthDrag, true);
@@ -42,6 +48,7 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
       t(value < 50 ? 'nc.towardTransparency' : 'nc.towardCancellation', { value });
     setAttr(strengthInput, 'aria-valuetext', label);
     if (inline) {
+      setText(feedback, value === null ? '' : t(value === 50 ? 'nc.balanced' : value < 50 ? 'nc.moreSound' : 'nc.lessSound'));
       el.parentElement?.style.setProperty('--balance-position', String((value ?? 50) / 100));
       return;
     }
@@ -51,17 +58,23 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
       setAttr(button, 'aria-pressed', String(value !== null && Number(button.getAttribute('value')) === value));
     }
   };
-  const applyStrength = (value: number): void => {
+  const applyStrength = (value: number, fromSlider = false): void => {
     const d = current();
     const st = d ? live(d) : null;
     if (!d || !st?.ready || st.listeningMode !== 'adaptive' || strengthInput.disabled) return;
+    if (fromSlider && !dragMatches(d.id, st.connectionId)) {
+      strengthKey = '';
+      ctx.update('nc');
+      return;
+    }
+    const connectionId = st.connectionId ?? 0;
     strengthInput.value = String(value);
     showStrength(value);
     const pending = store.adaptiveStrengthResult;
-    if (pending?.id === d.id && pending.status === 'pending' && pending.value === value) return;
+    if (pending?.id === d.id && pending.connectionId === connectionId && pending.status === 'pending' && pending.value === value) return;
     const request = ++strengthRequest;
-    store.adaptiveStrengthResult = { id: d.id, request, status: 'pending', value };
-    post({ type: 'setAdaptiveStrength', id: d.id, request, value });
+    store.adaptiveStrengthResult = { id: d.id, connectionId, request, status: 'pending', value };
+    post({ type: 'setAdaptiveStrength', id: d.id, connectionId, request, value });
     ctx.update('nc');
   };
 
@@ -72,16 +85,27 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
       ref={strengthInput}
       onpointerdown={event => {
         if (!event.isPrimary) return;
-        strengthPointer = event.pointerId;
+        const d = current();
+        const state = d ? live(d) : null;
+        if (!d || !state?.ready) return;
+        strengthPointer = { pointerId: event.pointerId, id: d.id, connectionId: state.connectionId ?? 0 };
         if (inline) el.classList.add('is-dragging');
       }}
-      oninput={() => showStrength(Number(strengthInput.value))}
-      onchange={() => applyStrength(Number(strengthInput.value))} />
+      oninput={() => {
+        const d = current();
+        if (dragMatches(d?.id, d ? live(d)?.connectionId : undefined)) {
+          showStrength(Number(strengthInput.value));
+        } else {
+          strengthKey = '';
+          ctx.update('nc');
+        }
+      }}
+      onchange={() => applyStrength(Number(strengthInput.value), true)} />
   );
   const notice = <p class="wp-row__desc" ref={strengthNotice} role="status" hidden />;
   const el = (inline ? (
     <div class="wp-mode-balance">
-      <span aria-hidden="true" class="wp-mode-balance__track" />
+      <span aria-hidden="true" class="wp-mode-balance__track"><i /><i /></span>
       {input}
       <span class="wp-sr" id={id + 'Help'}><span l:text="nc.moreSound" /> · <span l:text="nc.lessSound" /></span>
     </div>
@@ -118,8 +142,11 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
     setClass(el, 'is-open', inline ? available : show);
     el.inert = inline ? !available : !show;
     if (inline) setHidden(strengthInput, !available);
-    if (!available) finishStrengthDrag();
-    const adjustment = store.adaptiveStrengthResult?.id === d.id ? store.adaptiveStrengthResult : null;
+    const dragging = available && strengthPointer !== null && dragMatches(d.id, st.connectionId);
+    if (!dragging) el.classList.remove('is-dragging');
+    const currentAdjustment = store.adaptiveStrengthResult;
+    const adjustment = currentAdjustment?.id === d.id && currentAdjustment.connectionId === (st?.connectionId ?? 0)
+      ? currentAdjustment : null;
     const result = adjustment?.status ?? null;
     setDisabled(strengthInput, !show || !st.ready || outOfEar || oneIn);
     if (!inline) strengthPresets.inert = strengthInput.disabled;
@@ -135,13 +162,13 @@ export const createAdaptiveBalance = (ctx: Ctx, id: string, inline = false) => {
     setHidden(strengthNotice, !notice || !show);
     setClass(strengthNotice, 'wp-sr', inline || result === 'pending' || result === 'confirmed' || result === 'unconfirmed');
     const value = adjustment && 'value' in adjustment && adjustment.status !== 'failed' ? adjustment.value : strength;
-    const key = `${d.id}:${show}:${value}:${result}:${labelsVersion}`;
-    if (strengthPointer === null && strengthKey !== key) {
+    const key = `${d.id}:${st?.connectionId}:${show}:${value}:${result}:${labelsVersion}`;
+    if (!dragging && strengthKey !== key) {
       strengthKey = key;
       strengthInput.value = String(value ?? 50);
       showStrength(value);
     }
   };
 
-  return { el, input: strengthInput, notice, render };
+  return { el, input: strengthInput, notice, render, feedback };
 };

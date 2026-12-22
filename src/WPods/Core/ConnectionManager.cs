@@ -113,6 +113,8 @@ public sealed class ConnectionManager : IAsyncDisposable
         _ = Task.Run(() => OnLinkAsync(0));
     }
 
+    internal void OnSystemResume() => _ = _link.RecoverAsync();
+
     public List<KnownDevice> GetDevices()
     {
         AapSession? session = ShownSession;
@@ -1003,14 +1005,26 @@ public sealed class ConnectionManager : IAsyncDisposable
         bool changing = false;
         try
         {
-            await ApplyHandsFreeAsync(session, Settings.Get(address).DisableHandsFree, () =>
+            void OnChanging()
             {
                 if (!changing)
                 {
                     changing = true;
                     HandsFreeChanging?.Invoke(address, true);
                 }
-            }).ConfigureAwait(false);
+            }
+            if (Settings.Get(address).DisableHandsFree)
+            {
+                await HandsFreeAttachPolicy.DisableWhenIdleAsync(session.Completion,
+                    () => Session == session && Settings.Get(address).DisableHandsFree,
+                    () => session.CallAudio,
+                    allowed => ApplyHandsFreeAsync(session, true, OnChanging, allowed: allowed),
+                    Task.Delay).ConfigureAwait(false);
+            }
+            else
+            {
+                await ApplyHandsFreeAsync(session, false, OnChanging).ConfigureAwait(false);
+            }
         }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException)
         {
@@ -1027,18 +1041,19 @@ public sealed class ConnectionManager : IAsyncDisposable
     }
 
     // Retries the transient errors Windows reports right after a connect, or for a second or two after a disable.
-    private async Task ApplyHandsFreeAsync(AapSession session, bool disable, Action? changing = null, int retries = 1, int retryDelayMs = 750)
+    private async Task<bool> ApplyHandsFreeAsync(AapSession session, bool disable, Action? changing = null,
+        int retries = 1, int retryDelayMs = 750, Func<bool>? allowed = null)
     {
         ulong address = session.Address;
-        bool StillWanted() => Session == session && Settings.Get(address).DisableHandsFree == disable;
+        bool StillWanted() => Session == session && Settings.Get(address).DisableHandsFree == disable && allowed?.Invoke() != false;
         Log.Info("conn", $"hands-free {Mac.Format(address)}: {(disable ? "disable" : "enable")}");
         for (int attempt = 1; StillWanted(); attempt++)
         {
             try
             {
-                if (await Task.Run(() => HandsFree.SetEnabled(address, !disable, StillWanted, changing)).ConfigureAwait(false))
-                    Log.Info("conn", "hands-free applied");
-                return;
+                bool applied = await Task.Run(() => HandsFree.SetEnabled(address, !disable, StillWanted, changing)).ConfigureAwait(false);
+                if (applied) Log.Info("conn", "hands-free applied");
+                return applied;
             }
             catch (Win32Exception e) when (attempt <= retries
                 && e.NativeErrorCode is Native.ErrorServiceDoesNotExist or Native.ErrorNotFound or Native.ErrorInvalidParameter)
@@ -1047,6 +1062,7 @@ public sealed class ConnectionManager : IAsyncDisposable
                 await Task.Delay(retryDelayMs).ConfigureAwait(false);
             }
         }
+        return false;
     }
 
     private IdleReason GetIdle(ulong address)

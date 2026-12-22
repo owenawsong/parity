@@ -22,14 +22,20 @@ internal sealed class SpatialVolumeLink : IDisposable
         _virtual = virtualOutput;
         _ownsRoute = ownsRoute;
         _pair.NotificationGuid = _virtual.NotificationGuid = _context;
-        Copy(Read(_pair), _virtual);
+        Copy(Read(_pair), _virtual, seed: true);
     }
 
     internal void Start()
     {
-        _active = true;
-        _pair.OnVolumeNotification += PairChanged;
-        _virtual.OnVolumeNotification += VirtualChanged;
+        lock (_worker)
+        {
+            _active = true;
+            _pair.OnVolumeNotification += PairChanged;
+            _virtual.OnVolumeNotification += VirtualChanged;
+            // Windows changes playback roles between the initial seed and Start.
+            // Pick up a level or mute restored by Bluetooth during that handoff.
+            Copy(Read(_pair), _virtual);
+        }
     }
 
     private void PairChanged(AudioVolumeNotificationData change) => Queue(change, 1);
@@ -47,16 +53,15 @@ internal sealed class SpatialVolumeLink : IDisposable
         lock (_worker)
         {
             int source = Interlocked.Exchange(ref _pending, 0);
-            if (!_active || source == 0) return;
+            if (!_active || _failed || source == 0) return;
             try
             {
-                if (!_ownsRoute()) return;
                 if (source == 1) Copy(Read(_pair), _virtual);
                 else
                 {
-                    Copy(Read(_virtual), _pair);
+                    if (!Copy(Read(_virtual), _pair)) return;
                     // The Bluetooth endpoint may round the requested level to a supported step.
-                    if (_ownsRoute() && Volatile.Read(ref _pending) == 0) Copy(Read(_pair), _virtual);
+                    Copy(Read(_pair), _virtual);
                 }
             }
             catch (Exception ex) when (ex is COMException or InvalidCastException)
@@ -68,13 +73,21 @@ internal sealed class SpatialVolumeLink : IDisposable
 
     private static (float Level, bool Muted) Read(AudioEndpointVolume endpoint) => (endpoint.MasterVolumeLevelScalar, endpoint.Mute);
 
-    private static void Copy((float Level, bool Muted) value, AudioEndpointVolume endpoint)
+    private bool Copy((float Level, bool Muted) value, AudioEndpointVolume endpoint, bool seed = false)
     {
+        // A notification can arrive during any COM call. Leave newer state
+        // intact for the pending worker, especially before an unmute.
+        bool Current() => seed || (_active && Volatile.Read(ref _pending) == 0);
         bool wasMuted = endpoint.Mute;
+        float level = endpoint.MasterVolumeLevelScalar;
+        if ((!seed && !_ownsRoute()) || !Current()) return false;
         if (value.Muted && !wasMuted) endpoint.Mute = true;
-        if (Math.Abs(endpoint.MasterVolumeLevelScalar - value.Level) > .001f)
+        if (!Current()) return false;
+        if (Math.Abs(level - value.Level) > .001f)
             endpoint.MasterVolumeLevelScalar = value.Level;
+        if (!Current()) return false;
         if (!value.Muted && wasMuted) endpoint.Mute = false;
+        return Current();
     }
 
     public void Dispose()

@@ -12,11 +12,13 @@ internal sealed class Engine
 {
     private static readonly TimeSpan FailureWindow = TimeSpan.FromMinutes(10);
     private static readonly TimeSpan HealthySession = TimeSpan.FromSeconds(60);
+    private static readonly TimeSpan VirtualAdapterCheck = TimeSpan.FromSeconds(30);
     // After a wake: how long the adapter is watched for lost state, and how long a command may wait for its answer.
     private static readonly TimeSpan ResumeWatch = TimeSpan.FromSeconds(20);
     private static readonly TimeSpan UnansweredLimit = TimeSpan.FromSeconds(3);
 
     private readonly HciProxy _hci = new();
+    internal StereoRecovery ReadStereoRecovery(ulong address) => _hci.ReadStereoRecovery(address);
     private readonly CancellationTokenSource _stop = new();
     private readonly ManualResetEventSlim _retry = new();
     private readonly ManualResetEventSlim _running = new();
@@ -50,21 +52,22 @@ internal sealed class Engine
     private static readonly TimeSpan AdapterResetWindow = TimeSpan.FromHours(24);
     private (ulong Address, string Name)? _micWanted;
 
-    public Engine()
+    public Engine() : this(StoredMic()) { }
+
+    internal Engine((ulong Address, string Name)? wanted)
     {
+        _micWanted = wanted;
+        // The HCI event thread must never wait for a USB/IP detach.
+        _hci.AclChanged += address => ThreadPool.QueueUserWorkItem(_ => OnAclChanged(address));
         _status = new StatusPipeServer(this);
         _micPipe = new MicPipeServer(this);
         _aapPipe = new AapPipeServer(_hci);
-        if (Registry.LocalMachine.OpenSubKey(RadioDriver.StateKey) is { } key)
-        {
-            using (key)
-            {
-                if (key.GetValue("MicAddress") is long address && key.GetValue("MicName") is string name)
-                {
-                    _micWanted = ((ulong)address, name);
-                }
-            }
-        }
+    }
+
+    private static (ulong Address, string Name)? StoredMic()
+    {
+        using RegistryKey? key = Registry.LocalMachine.OpenSubKey(RadioDriver.StateKey);
+        return key?.GetValue("MicAddress") is long address && key.GetValue("MicName") is string name ? ((ulong)address, name) : null;
     }
 
     public (ServiceState State, string Detail) State
@@ -439,7 +442,7 @@ internal sealed class Engine
             return;
         }
         // The mic thread attaches the new mic after the detach.
-        DetachMic();
+        DetachMic(() => _mic is { } mic && (mic.Address != _micWanted?.Address || (mic.Name != _micWanted?.Name && !mic.Capturing)));
         _micChanged.Set();
     }
 
@@ -463,28 +466,48 @@ internal sealed class Engine
             // Not on the mic's own URB thread, which the detach ends.
             ThreadPool.QueueUserWorkItem(_ =>
             {
-                DetachMic();
+                DetachMic(() => _mic == mic && !mic.Capturing && _micWanted != (mic.Address, mic.Name));
                 _micChanged.Set();
             });
         }
     }
 
-    private void DetachMic()
+    private void OnAclChanged(ulong address)
+    {
+        DetachMic(() => _mic?.Address == address && !_hci.AclUp(address));
+        _micChanged.Set();
+    }
+
+    private void DetachMic(Func<bool>? shouldDetach = null)
     {
         TcpClient? client;
         int port;
         lock (_lock)
         {
+            if (shouldDetach is not null && !shouldDetach())
+            {
+                return;
+            }
             client = _micClient;
             port = _micPort;
             _micClient = null;
             _micPort = 0;
         }
-        if (port != 0)
+        try
         {
-            UsbIpServer.Detach(port);
+            if (port != 0)
+            {
+                UsbIpServer.Detach(port);
+            }
         }
-        client?.Dispose();
+        catch (Win32Exception e)
+        {
+            Log.Warn("mic", $"USB/IP detach failed: {e.Message}");
+        }
+        finally
+        {
+            client?.Dispose();
+        }
     }
 
     public void MicPush(long position, ReadOnlySpan<byte> pcm) => Volatile.Read(ref _mic)?.Push(position, pcm);
@@ -572,10 +595,9 @@ internal sealed class Engine
             bool failed;
             try
             {
-                string ended = RunSession(id);
+                string ended = RunSession(id, out uint adapterProblem);
                 Log.Info("engine", $"session ended: {ended}");
-                // A replug after resume is no failure, however short the session was.
-                failed = DateTime.UtcNow - started < HealthySession && !_resumeRestart;
+                failed = TakeoverFailed(DateTime.UtcNow - started, adapterProblem, _resumeRestart);
                 _resumeRestart = false;
             }
             catch (Exception e) when (e is not OutOfMemoryException)
@@ -608,9 +630,14 @@ internal sealed class Engine
         }
     }
 
+    // A PnP failure counts even after a long session. A deliberate replug after waking does not count.
+    internal static bool TakeoverFailed(TimeSpan elapsed, uint adapterProblem, bool resumeRestart) =>
+        !resumeRestart && (elapsed < HealthySession || adapterProblem != 0);
+
     // Runs one takeover until the radio or its USB/IP connection goes away; returns why it ended.
-    private string RunSession(string id)
+    private string RunSession(string id, out uint adapterProblem)
     {
+        adapterProblem = 0;
         lock (_bindLock)
         {
             RadioDriver.StoredInstance = id;
@@ -679,6 +706,7 @@ internal sealed class Engine
         });
         string bus;
         int port;
+        uint sessionProblem = 0;
         try
         {
             if (device.Serial is { } serial)
@@ -746,6 +774,26 @@ internal sealed class Engine
                         }
                     });
                 };
+                // USB/IP can stay connected even when Windows fails to start the virtual adapter.
+                using var startCheck = new Timer(_ =>
+                {
+                    uint problem;
+                    try
+                    {
+                        problem = RadioDriver.VirtualAdapterProblem(id, device.Serial, port);
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Security.SecurityException)
+                    {
+                        // A device can disappear during enumeration. Only a positive PnP problem counts.
+                        Log.Warn("radio", $"virtual adapter status unavailable: {e.Message}");
+                        return;
+                    }
+                    if (problem != 0 && !_stop.IsCancellationRequested && Volatile.Read(ref _link) == current)
+                    {
+                        Volatile.Write(ref sessionProblem, problem);
+                        current.Dispose();
+                    }
+                }, null, VirtualAdapterCheck, VirtualAdapterCheck);
                 // On stop, a clean detach first, which also ends the connection.
                 using (_stop.Token.Register(() =>
                 {
@@ -783,7 +831,9 @@ internal sealed class Engine
             }
             _server.StopReconnect(bus);
         }
+        adapterProblem = Volatile.Read(ref sessionProblem);
         return _stop.IsCancellationRequested ? "service stopping"
+            : adapterProblem != 0 ? $"Windows could not start the virtual adapter (problem {adapterProblem})"
             : link is null ? "adapter removed by Windows"
             : link.DeviceLost ? "radio lost" : "USB/IP connection closed";
     }
@@ -814,7 +864,11 @@ internal sealed class Engine
         }
     }
 
-    // Keeps the mic of the wanted pair attached while the radio runs.
+    // Called under _lock before attaching and before publishing the endpoint.
+    private (ulong Address, string Name)? ConnectedMicLocked() =>
+        !_stop.IsCancellationRequested && _running.IsSet && _micWanted is { } w && _hci.AclUp(w.Address) ? w : null;
+
+    // Keeps the selected pair's mic attached while its Classic link is up.
     private void ServeMic()
     {
         while (!_stop.IsCancellationRequested)
@@ -827,7 +881,7 @@ internal sealed class Engine
             (ulong Address, string Name)? wanted;
             lock (_lock)
             {
-                wanted = _micWanted;
+                wanted = ConnectedMicLocked();
             }
             if (wanted is not { } w || _server is not { } server)
             {
@@ -865,22 +919,31 @@ internal sealed class Engine
         bool current;
         lock (_lock)
         {
-            current = _micWanted is { } w && w.Address == address && w.Name == name && _running.IsSet;
+            current = ConnectedMicLocked() == (address, name);
             if (current)
             {
                 _micClient = client;
                 _micPort = port;
+                Volatile.Write(ref _mic, mic);
             }
         }
         if (!current)
         {
-            // The wanted mic changed while attaching.
-            UsbIpServer.Detach(port);
-            client.Dispose();
+            // A selection, radio or link change during attach can invalidate the returned endpoint.
+            try
+            {
+                if (port != 0)
+                {
+                    UsbIpServer.Detach(port);
+                }
+            }
+            finally
+            {
+                client.Dispose();
+            }
             return;
         }
         mic.CaptureChanged += capturing => OnCapture(mic, capturing);
-        Volatile.Write(ref _mic, mic);
         Log.Info("mic", $"attached \"Headset (A2DP, {name})\" ({mic.Serial})");
         try
         {

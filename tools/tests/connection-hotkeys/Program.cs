@@ -13,6 +13,13 @@ Check(ConnectionShortcut.Target(0, 1, [], [2, 1]) == 1, "A remembered offline pa
 Check(ConnectionShortcut.Target(0, 9, [], [2, 1]) == 2, "An unpaired device is skipped");
 Check(ConnectionShortcut.Target(0, 1, [3], [1, 3]) == 3, "Disconnect targets the pending pair before the previously used one");
 Check(ConnectionShortcut.Target(0, 0, [], []) == 0, "No paired AirPods yields no target");
+Check(ConnectionShortcut.MediaTarget(0, 0, [2, 3]) == 0, "No guessing between unfamiliar pairs");
+Check(ConnectionShortcut.MenuName("X & Y\n\tPods\u202E") == "X && YPods", "Device names cannot add menu commands or mnemonics");
+Check(ConnectionShortcut.MediaTarget(0, 4, [3]) == 3 && ConnectionShortcut.MediaTarget(4, 3, [3, 4]) == 4 &&
+    ConnectionShortcut.MediaTarget(0, 3, [4, 3]) == 3, "Transfer uses the active, remembered or only available pair");
+Check(!ConnectionShortcut.CanMovePlayback(1, 2, false, false) &&
+    !ConnectionShortcut.CanMovePlayback(1, 1, true, false) && !ConnectionShortcut.CanMovePlayback(1, 1, false, true) &&
+    ConnectionShortcut.CanMovePlayback(1, 0, false, false), "A call, cancellation or changed session must stop the transfer.");
 var timeline = new ConnectionTimeline();
 timeline.Record(1, ConnectionEvent.LinkUp);
 timeline.Record(1, ConnectionEvent.MotionMissing);
@@ -50,6 +57,12 @@ int id = host.Registered.Single(kv => kv.Value == chord).Key;
 var groups = keys.Resolve(id, out bool conflicts);
 Check(!conflicts && groups.Count == 1 && groups[0].SequenceEqual(both), "The registered key dispatches a single connection group");
 var defaults = Hotkeys.Effective(new HotkeyConfig(null, true));
+Check(!defaults.ContainsKey("connection.playback"), "Media transfer must be opt-in.");
+keys.Apply(Hotkeys.Effective(new HotkeyConfig(new Dictionary<string, Shortcut>
+{
+    ["connection.playback"] = chord, ["connection.off"] = chord,
+}, false)));
+Check(keys.StatusOf("connection.playback") == HotkeyStatus.Conflict, "Transfer refuses a conflicting disconnect binding");
 Check(!defaults.ContainsKey(on[0]) && !defaults.ContainsKey(off[0]) && defaults["lowLatencyMic.on"] == defaults["lowLatencyMic.off"] && !defaults.ContainsKey("lowLatency.on"), "New connection keys are opt-in and the default latency chord targets the mic");
 const string recenter = "spatial.recenter";
 Check(!defaults.ContainsKey(recenter), "Recenter never reserves a global shortcut by default");
@@ -62,3 +75,11 @@ int spatialId = host.Registered.Single(kv => kv.Value == chord).Key;
 var spatialActions = keys.Resolve(spatialId, out bool spatialConflict);
 Check(!spatialConflict && spatialActions.Count == 1 && spatialActions[0].SequenceEqual([recenter]),
     "An assigned recenter shortcut dispatches the spatial action");
+const string quick = "window.quick";
+Check(!Hotkeys.Effective(new HotkeyConfig(new Dictionary<string, Shortcut>(), false)).ContainsKey(quick),
+    "Quick controls does not take a global shortcut by default");
+keys.Apply(Hotkeys.Effective(new HotkeyConfig(new Dictionary<string, Shortcut> { [quick] = chord }, false)));
+var trayId = host.Registered.Single(entry => entry.Value == chord).Key;
+var trayActions = keys.Resolve(trayId, out bool trayConflict);
+Check(!trayConflict && trayActions.Count == 1 && trayActions[0].SequenceEqual([quick]),
+    "Quick controls and full window actions remain distinct");

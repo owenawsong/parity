@@ -7,14 +7,24 @@ internal sealed class SpatialPlaybackBuffer(int capacityFrames)
 {
     private const int Channels = 2;
     private const int RampFrames = 48;
+    private const int MaxShortGapFrames = 4800; // 100 ms at 48 kHz
     private readonly float[] _samples = new float[capacityFrames * Channels];
     private readonly Lock _gate = new();
     private int _head, _count;
-    private bool _jump;
+    private long _pendingDiscardedFrames;
     // Only the render thread uses the ramp state.
     private bool _starved = true;
     private int _ramp;
     private float _lastLeft, _lastRight, _rampLeft, _rampRight;
+    private int _gapFrames;
+    private bool _gapAtBoundary;
+    private long _shortGaps, _boundaryGaps, _missingFrames, _overflows, _discardedFrames;
+
+    internal readonly record struct Diagnostics(long ShortGaps, long BoundaryGaps, long MissingFrames, long Overflows, long DiscardedFrames);
+    // Read after the render client stops. Only the render thread updates these totals.
+    internal Diagnostics Totals => new(_shortGaps, _boundaryGaps, _missingFrames, _overflows, _discardedFrames);
+
+    private static bool HasSignal(float left, float right) => Math.Abs(left) > .0001f || Math.Abs(right) > .0001f;
 
     internal void Push(ReadOnlySpan<float> data)
     {
@@ -28,7 +38,7 @@ internal sealed class SpatialPlaybackBuffer(int capacityFrames)
                 _head = (_head + discard) % _samples.Length;
                 _count -= discard;
                 data = data[(overflow - discard)..];
-                _jump = true;
+                _pendingDiscardedFrames += overflow / Channels;
             }
             int tail = (_head + _count) % _samples.Length;
             int first = Math.Min(data.Length, _samples.Length - tail);
@@ -40,13 +50,13 @@ internal sealed class SpatialPlaybackBuffer(int capacityFrames)
 
     internal void Read(Span<float> destination)
     {
-        bool jump;
+        long discarded;
         int available;
         lock (_gate)
         {
-            jump = _jump;
-            _jump = false;
             available = Math.Min(destination.Length / Channels * Channels, _count);
+            discarded = _pendingDiscardedFrames;
+            if (available > 0) _pendingDiscardedFrames = 0;
             int first = Math.Min(available, _samples.Length - _head);
             _samples.AsSpan(_head, first).CopyTo(destination);
             _samples.AsSpan(0, available - first).CopyTo(destination[first..]);
@@ -54,15 +64,41 @@ internal sealed class SpatialPlaybackBuffer(int capacityFrames)
             _count -= available;
         }
         destination[available..].Clear();
-        if (available > 0 && (jump || _starved))
+        if (available > 0 && (discarded > 0 || _starved))
         {
+            // Count a gap only once signal returns. Startup, silence and long pauses
+            // cannot turn a series of empty callbacks into reported interruptions.
+            if (HasSignal(destination[0], destination[1]))
+            {
+                if (_gapFrames > 0)
+                {
+                    _shortGaps++;
+                    if (_gapAtBoundary) _boundaryGaps++;
+                    _missingFrames += _gapFrames;
+                }
+                if (discarded > 0 && !_starved && HasSignal(_lastLeft, _lastRight))
+                {
+                    _overflows++;
+                    _discardedFrames += discarded;
+                }
+            }
+            _gapFrames = 0;
             _starved = false;
             BeginRamp();
         }
         Blend(destination[..available]);
         if (available < destination.Length)
         {
-            if (available > 0) BeginRamp();
+            // The first missing frame can fall at the start of this callback.
+            int missing = (destination.Length - available) / Channels;
+            if (!_starved)
+            {
+                _gapAtBoundary = available == 0;
+                _gapFrames = HasSignal(_lastLeft, _lastRight) ? missing : 0;
+                BeginRamp();
+            }
+            else if (_gapFrames > 0) _gapFrames += missing;
+            if (_gapFrames > MaxShortGapFrames) _gapFrames = 0;
             _starved = true;
             Blend(destination[available..]);
         }

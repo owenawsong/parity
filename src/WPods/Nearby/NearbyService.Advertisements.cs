@@ -13,13 +13,21 @@ public sealed partial class NearbyService
     private BluetoothLEAdvertisementWatcher? _windowsWatcher;
     private int _finderRequested;
     private bool _windowsFinderActive;
-    private int _scanFailures;
-    private bool _legacyAdvertisementsOnly;
-    private bool _passiveOnly;
+    private readonly NearbyScanRecovery _scanRecovery = new();
+    private bool _receivedAdvert;
     private bool _nativeWatcherStarted;
 
-    internal string DiscoveryStatus => Volatile.Read(ref _windowsWatcher)?.Status == BluetoothLEAdvertisementWatcherStatus.Started
+    internal string DiscoveryStatus => WindowsScanRunning()
         ? "watching" : Volatile.Read(ref _nativeWatcherStarted) ? "legacy" : "waiting";
+
+    private bool WindowsScanRunning()
+    {
+        try { return Volatile.Read(ref _windowsWatcher)?.Status == BluetoothLEAdvertisementWatcherStatus.Started; }
+        catch (Exception e) when (IsScannerUnavailable(e)) { return false; }
+    }
+
+    private static bool IsScannerUnavailable(Exception e) =>
+        e is COMException or InvalidOperationException or UnauthorizedAccessException or NotSupportedException;
 
     internal void SetFinderActive(bool active)
     {
@@ -38,7 +46,7 @@ public sealed partial class NearbyService
             var watcher = new BluetoothLEAdvertisementWatcher
             {
                 ScanningMode = finderActive ? BluetoothLEScanningMode.Active : BluetoothLEScanningMode.Passive,
-                AllowExtendedAdvertisements = !_legacyAdvertisementsOnly,
+                AllowExtendedAdvertisements = !_scanRecovery.LegacyOnly,
             };
             if (finderActive)
             {
@@ -48,18 +56,21 @@ public sealed partial class NearbyService
             company.WriteBytes([0x4c, 0x00]);
             watcher.AdvertisementFilter.BytePatterns.Add(new BluetoothLEAdvertisementBytePattern(
                 BluetoothLEAdvertisementDataTypes.ManufacturerSpecificData, 0, company.DetachBuffer()));
+            Volatile.Write(ref _receivedAdvert, false);
             Volatile.Write(ref _windowsWatcher, watcher);
             watcher.Received += OnWindowsAdvert;
             watcher.Stopped += OnWindowsWatcherStopped;
             watcher.Start();
             _windowsFinderActive = finderActive;
-            Log.Info("nearby", finderActive ? "case finder foreground BLE scan started" : "BLE watcher started for AirPods and charging-case broadcasts");
+            if (_scanRecovery.ReportStart)
+                Log.Info("nearby", finderActive ? "case finder foreground BLE scan started" : "BLE watcher started for AirPods and charging-case broadcasts");
             return true;
         }
-        catch (Exception e) when (e is COMException or ArgumentException)
+        catch (Exception e) when (e is ArgumentException || IsScannerUnavailable(e))
         {
             StopWindowsWatcher();
-            Log.Warn("nearby", $"BLE watcher could not start (finder={finderActive}): 0x{e.HResult:X8}");
+            if (_scanRecovery.ReportStart)
+                Log.Warn("nearby", $"BLE watcher could not start (finder={finderActive}): 0x{e.HResult:X8}");
             return false;
         }
     }
@@ -68,31 +79,49 @@ public sealed partial class NearbyService
     {
         if (Interlocked.Exchange(ref _windowsWatcher, null) is { } watcher)
         {
-            watcher.Received -= OnWindowsAdvert;
-            watcher.Stopped -= OnWindowsWatcherStopped;
-            watcher.Stop();
+            // Removal may invalidate the WinRT object before we can detach.
+            // Each cleanup is independent and late events fail the identity check.
+            try { watcher.Received -= OnWindowsAdvert; } catch (Exception e) when (IsScannerUnavailable(e)) { }
+            try { watcher.Stopped -= OnWindowsWatcherStopped; } catch (Exception e) when (IsScannerUnavailable(e)) { }
+            try { watcher.Stop(); } catch (Exception e) when (IsScannerUnavailable(e)) { }
         }
     }
 
-    // Bluetooth can abort a successfully started watcher without a radio arrival or a link change.
-    // Retry only its own generation, so a late stop cannot replace a newer, working watcher.
-    private async void OnWindowsWatcherStopped(BluetoothLEAdvertisementWatcher watcher, BluetoothLEAdvertisementWatcherStoppedEventArgs reason)
+    private void OnWindowsWatcherStopped(BluetoothLEAdvertisementWatcher watcher, BluetoothLEAdvertisementWatcherStoppedEventArgs reason)
     {
         if (!ReferenceEquals(watcher, Volatile.Read(ref _windowsWatcher))) return;
         BluetoothError error = reason.Error;
-        int failures = Math.Min(Interlocked.Increment(ref _scanFailures), 7);
-        int delayMs = Math.Min(60_000, 750 << (failures - 1));
-        Log.Warn("nearby", $"BLE watcher stopped ({error}); retry in {delayMs} ms");
-        await Task.Delay(delayMs).ConfigureAwait(false);
+        // Do not block a WinRT callback on Start or Stop holding the scan lock.
+        ThreadPool.QueueUserWorkItem(_ =>
+        {
+            lock (_scanLock)
+            {
+                if (_disposed || !ReferenceEquals(watcher, _windowsWatcher)) return;
+                var failure = error switch
+                {
+                    BluetoothError.Success => NearbyScanRecovery.Failure.CleanStop,
+                    BluetoothError.NotSupported => NearbyScanRecovery.Failure.Unsupported,
+                    _ => NearbyScanRecovery.Failure.Stopped,
+                };
+                ScheduleScanRetry(failure, $"stopped ({error})", _windowsFinderActive, Volatile.Read(ref _receivedAdvert));
+            }
+        });
+    }
+
+    private void ScheduleScanRetry(NearbyScanRecovery.Failure failure, string reason, bool active = false, bool received = false)
+    {
+        if (_scanRecovery.Schedule(Environment.TickCount64, failure, active, received) is not { } retry) return;
+        if (retry.Report)
+            Log.Warn("nearby", $"BLE watcher {reason}, retry in {retry.DelayMs} ms (legacy={_scanRecovery.LegacyOnly})");
+        _ = RetryScanAsync(retry);
+    }
+
+    private async Task RetryScanAsync(NearbyScanRecovery.Retry retry)
+    {
+        await Task.Delay(retry.DelayMs).ConfigureAwait(false);
         lock (_scanLock)
         {
-            if (_disposed || !ReferenceEquals(watcher, _windowsWatcher)) return;
-            if (error == BluetoothError.NotSupported)
-            {
-                if (_legacyAdvertisementsOnly && _windowsFinderActive) _passiveOnly = true;
-                _legacyAdvertisementsOnly = true;
-            }
-            RestartScan();
+            if (!_disposed && _scanRecovery.IsCurrent(retry)) RestartScan(retry: true);
         }
     }
 
@@ -105,7 +134,7 @@ public sealed partial class NearbyService
             {
                 return;
             }
-            Interlocked.Exchange(ref _scanFailures, 0);
+            Volatile.Write(ref _receivedAdvert, true);
             foreach (BluetoothLEManufacturerData section in report.Advertisement.GetManufacturerDataByCompanyId(AppleCompanyId))
             {
                 using var reader = DataReader.FromBuffer(section.Data);

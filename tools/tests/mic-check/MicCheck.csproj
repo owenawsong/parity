@@ -8,5 +8,6 @@
     <Compile Include="../../../src/BluetoothServiceIdentity.cs" />
     <Compile Include="../../../src/WPods/Audio/MicCheck.cs" Link="MicCheck.cs" />
     <Compile Include="../../../src/WPods/Audio/MicSampleOutput.cs" Link="MicSampleOutput.cs" />
+    <Compile Include="../../../src/WPods/Audio/ListenInputMeter.cs" Link="ListenInputMeter.cs" />
   </ItemGroup>
 </Project>

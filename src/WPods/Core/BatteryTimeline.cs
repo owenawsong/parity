@@ -37,7 +37,7 @@ internal sealed class BatteryTimeline(string path)
                 if (!Mac.TryParse(id, out var address) || address == 0 || pair?.Traces == null) continue;
                 pair.Alerts ??= [];
                 foreach (var part in pair.Alerts.Keys.ToArray())
-                    if (!Parts.Contains(part) || pair.Alerts[part] is not { Target: 80 or 90 or 100, After: > 0 })
+                    if ((part != "both" && !Parts.Contains(part)) || pair.Alerts[part] is not { Target: 80 or 90 or 100, After: > 0 })
                         pair.Alerts.Remove(part);
                 if (pair.Paused) pair.Traces.Clear();
                 foreach (var part in pair.Traces.Keys.ToArray())
@@ -89,11 +89,21 @@ internal sealed class BatteryTimeline(string path)
 
     internal void SetAlert(string id, string part, int target, long now, byte? current)
     {
-        if (target is not (0 or 80 or 90 or 100) || !Parts.Contains(part) || AlertTarget(id, part) == target) return;
+        if (target is not (0 or 80 or 90 or 100) || (part != "both" && !Parts.Contains(part)) || AlertTarget(id, part) == target) return;
         if (!_pairs.TryGetValue(id, out var pair)) _pairs[id] = pair = new Pair();
         if (target == 0) pair.Alerts.Remove(part);
         else pair.Alerts[part] = new(target, now, current < target);
         _dirty = true;
+    }
+
+    // Evaluate the finished snapshot once, never the transient combination of
+    // the new left report and a previous right report from the same packet.
+    internal bool BothReached(string id, (byte Pct, long At)? left, (byte Pct, long At)? right, long now)
+    {
+        if (AlertTarget(id, "both") == 0 || left is not { } l || right is not { } r ||
+            l.Pct > 100 || r.Pct > 100 || l.At > now || r.At > now ||
+            l.At < now - 90_000 || r.At < now - 90_000) return false;
+        return CrossedTarget(id, "both", Math.Min(l.Pct, r.Pct), Math.Max(l.At, r.At), now);
     }
 
     // Qualify a future crossing with a below-target reading. Repeated or cached reports cannot fire a new alert.
