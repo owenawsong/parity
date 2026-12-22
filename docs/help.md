@@ -10,16 +10,24 @@ Use the [browser preview](https://owenawsong.github.io/parity/) to try the inter
 | Battery readings, listening modes and supported device settings | **Desktop app and AirPods controls**. Read the [adapter notes](bluetooth-compatibility.md) first. |
 | Unsure about your radio or relying on a Bluetooth keyboard or mouse | Stay with **Desktop app only** until you know the model and have wired or built-in input available. |
 
+In 0.33.2, Setup rechecks Bluetooth when you return to the window and before installation. If the adapter changes while controls are selected, review the new details and choose again. Use **Check again** when available.
+
 Full controls include a Windows service and a signed USB/IP driver. You may see an administrator prompt. Other Bluetooth devices can disconnect during installation. Restart if prompted. If you already use WPods, avoid running competing services. The [migration notes](../README.md#install) explain how to switch.
+
+## Check for updates
+
+In 0.33.2 open **Settings → Updates**. In 0.33.0 and 0.33.1 use **Settings → About & legal**. Select **Include previews** for betas or **Stable only**, then **Check for updates**. Older builds without this check can use [Releases](https://github.com/owenawsong/parity/releases) directly.
+
+The private 0.33.2 candidate won’t appear in the public list. If your installed version is ahead, keep it. If a check fails in 0.33.2, retry when online or select **Browse releases**. Parity leaves download and installation to you.
 
 ## Check the installer
 
-Use the [project's Releases page](https://github.com/owenawsong/parity/releases). Check the release tag. A source ZIP is for developers. For Windows, use the x64 Setup file and the matching `.sha256` from the same version.
+For public builds, check the tag on [Releases](https://github.com/owenawsong/parity/releases). For the private candidate, use the installer and checksum shared with you privately. A source ZIP is for developers. For Windows, use the x64 Setup file and the matching `.sha256` from the same version.
 
-The commands below check 0.33.1 if both files are in your current folder. For a different release, use its exact filename.
+The commands below check 0.33.2 if both files are in your current folder. For a different release, use its exact filename.
 
 ```powershell
-$file = 'Parity-0.33.1-Setup-x64.exe'
+$file = 'Parity-0.33.2-Setup-x64.exe'
 $record = (Get-Content -LiteralPath "$file.sha256" -Raw -ErrorAction Stop).Trim()
 if ($record -notmatch '^([a-fA-F0-9]{64})  (.+)$' -or $Matches[2] -cne $file) {
     throw 'Check the checksum filename and contents.'
@@ -56,7 +64,7 @@ Follow the [recovery steps](bluetooth-compatibility.md#recovery). Use **Settings
 
 ## Remove Parity
 
-Quit Parity from the tray. In Windows, open **Settings → Apps → Installed apps → Parity → Uninstall** and confirm removal of your desktop app. If shared Parity Bluetooth controls are present, version 0.33.1 asks a second question.
+Quit Parity from the tray. In Windows, open **Settings → Apps → Installed apps → Parity → Uninstall** and confirm removal of your desktop app. If shared Parity Bluetooth controls are present, versions 0.33.1 and 0.33.2 ask a second question.
 
 | At the shared controls prompt | What happens |
 | --- | --- |
