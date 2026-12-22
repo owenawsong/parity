@@ -2,9 +2,8 @@
 
     python tools/inspect-seal-trace.py --features both recording.tar.gz
 
-Only selected diagnostic fields are printed. Feature IDs are documented in
-LibrePods' AAP Definitions and R00tKited's AAP notes. The meaning of acoustic
-seal response bytes is unknown. Compare captures with known Apple screen results.
+Use --seal-passes to index attempts or --seal-run to extract a labeled Pro 2
+measurement pair. See docs/ipad-bluetooth-capture.md for the evidence required.
 """
 
 import argparse
@@ -13,9 +12,7 @@ import tarfile
 from pathlib import Path
 
 from airpods_trace import ClassicChannels, SEND_ACL, iter_traces, l2cap_packets
-
-
-SEAL_PREFIX = bytes.fromhex("04 00 04 00 21 00")
+from seal_measurement import SEAL_PREFIX, inspect_measurements
 
 
 def seal_line(direction, elapsed, cid, payload):
@@ -36,9 +33,26 @@ def seal_line(direction, elapsed, cid, payload):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("recording", type=Path, help="a .pklg or Apple sysdiagnose .tar.gz")
-    parser.add_argument("--features", choices=("seal", "transparency", "both"), default="seal")
+    parser.add_argument("--features", choices=("seal", "transparency", "both", "hearing"), default="seal",
+                        help="both selects seal and transparency. Hearing Aid analysis requires hearing.")
+    research = parser.add_mutually_exclusive_group()
+    research.add_argument("--seal-passes", action="store_true", help="list recorded seal attempts and their timing")
+    research.add_argument("--seal-run", metavar="TRACE:BEARER:LEFT_ARM:RIGHT_ARM",
+                          help="select the two arms from one test using independent stimulus-side notes")
+    parser.add_argument("--model", choices=("pro2", "pro3", "unknown"),
+                        help="model confirmed by the operator for the selected exchange (default: unknown)")
     args = parser.parse_args()
-    rows = seal_count = transparency_count = 0
+    if args.model and not args.seal_run:
+        parser.error("--model applies to --seal-run")
+    if args.seal_passes or args.seal_run is not None:
+        if args.features != "seal":
+            parser.error("--seal-passes and --seal-run require --features seal")
+        try:
+            inspect_measurements(args.recording, args.seal_run, args.model or "unknown")
+        except (OSError, EOFError, tarfile.TarError, ValueError) as error:
+            parser.exit(2, f"{error}\n")
+        return
+    rows = seal_count = profile_count = 0
 
     def emit(trace_number, line):
         nonlocal rows
@@ -49,11 +63,11 @@ def main():
 
     try:
         for number, stream in iter_traces(args.recording):
-            transparency = None
+            profiles = None
             channels = ClassicChannels()
-            if args.features in ("transparency", "both"):
-                from transparency_trace import TransparencyTrace
-                transparency = TransparencyTrace()
+            if args.features in ("transparency", "both", "hearing"):
+                from transparency_trace import HEARING, PROFILE, TransparencyTrace
+                profiles = TransparencyTrace(HEARING if args.features == "hearing" else PROFILE)
             for direction, at, connection, cid, payload in l2cap_packets(stream):
                 if args.features in ("seal", "both"):
                     bearer = channels.port(direction, at, connection, cid, payload)
@@ -61,22 +75,23 @@ def main():
                     if line is not None:
                         emit(number, line)
                         seal_count += 1
-                if transparency is not None:
-                    for line in transparency.observe(direction, at, connection, cid, payload):
+                if profiles is not None:
+                    for line in profiles.observe(direction, at, connection, cid, payload):
                         emit(number, line)
-                        transparency_count += 1
-            if transparency is not None:
-                for line in transparency.finish():
+                        profile_count += 1
+            if profiles is not None:
+                for line in profiles.finish():
                     emit(number, line)
-                    transparency_count += 1
+                    profile_count += 1
     except (OSError, EOFError, tarfile.TarError, ValueError) as error:
         parser.exit(2, f"{error}\n")
     if args.features in ("seal", "both"):
         print(f"{seal_count} candidate acoustic seal frame(s).", file=sys.stderr)
         if not seal_count:
             print("No test exchange was identified on a confirmed AirPods channel. The trace must include the AirPods connection setup.", file=sys.stderr)
-    if args.features in ("transparency", "both"):
-        print(f"{transparency_count} Custom Transparency diagnostic line(s).", file=sys.stderr)
+    if args.features != "seal":
+        name = "Hearing Aid" if args.features == "hearing" else "Custom Transparency"
+        print(f"{profile_count} {name} diagnostic line(s).", file=sys.stderr)
 
 
 if __name__ == "__main__":

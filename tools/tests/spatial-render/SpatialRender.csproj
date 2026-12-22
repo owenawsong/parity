@@ -7,5 +7,7 @@
     <Compile Include="../../../src/WPods/Audio/SpatialStereo.cs" />
     <Compile Include="../../../src/WPods/Audio/StereoLevelMatch.cs" />
     <EmbeddedResource Include="../../../src/WPods/Audio/kemar48.bin" LogicalName="Pairside.Kemar48" />
+    <EmbeddedResource Include="../../../ui/src/assets/fixed-room.bin" LogicalName="Parity.FixedRoom"
+                      Condition="Exists('../../../ui/src/assets/fixed-room.bin')" />
   </ItemGroup>
 </Project>

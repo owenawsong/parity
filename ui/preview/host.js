@@ -1,6 +1,7 @@
 (() => {
   let spatialSource = "windowsMix";
   let speakerAngle = 30;
+  let immersion = 'natural';
   let spatialLevel = 'boost';
   const settings = {
     earDetection: true,
@@ -70,7 +71,8 @@
   let connectionDelay = 830;
   let prefs = { theme: 'dark', useAccent: false, startup: false };
   let locale = 'en-US';
-  let update = { managedExternally: true, version: '0.6.4', available: null, status: 'idle', checked: true, auto: false, dismissed: null };
+  let update = { managedExternally: true, version: '0.33.0', serviceVersion: '0.33.0.0',
+    available: null, status: 'idle', checked: true, auto: false, dismissed: null };
   let seated = 0;
   let caseReading = true;
   // Demonstration data for the browser preview. The desktop receives both
@@ -95,6 +97,9 @@
   };
   let onboardEq = { enabled: true, low: 52, mid: 64, high: 57 };
   const send = (data) => receive?.({ data: structuredClone(data) });
+  const sendSpatial = (id = attached, status = 'idle') => send({
+    type: 'spotifySpatial', id, source: spatialSource, mode: 'stereo', status, speakerAngle, immersion, level: spatialLevel,
+  });
   const parent = (data) => window.parent.postMessage({ pairsidePreview: true, ...data }, '*');
   const input = () => devices.find((device) => device.id === attached);
   let watchMic = false;
@@ -104,6 +109,7 @@
   let checkEndpoint = null;
   let checkRequest = 0;
   let airPodsCalls = false;
+  let undoInput = null;
   let monitoredSource = null;
   const cancelCheck = () => {
     clearInterval(checkTimer);
@@ -121,13 +127,15 @@
       monitoredSource = null;
     }
     const pairCalls = !!target && airPodsCalls;
+    if (!target) undoInput = null;
     send({ type: 'micSetup', watchRequest: micWatchRequest, input: 'Microphone array', target, callsInput: pairCalls ? target : 'Microphone array',
       callsId: pairCalls ? 'pair-mic' : 'pc-mic', targetId: target ? 'pair-mic' : null,
+      callsOutput: target ? input().name : 'Speakers', undoInput,
       capturedMs: checkTimer ? Date.now() - checkStarted : 0, captureDb: checkTimer ? -20 : null,
       callsDb: -42, targetDb: target ? -37 : null, targetMuted: false, settingDefault: false, routeError: null,
       output: target ? input().name : 'Speakers', defaultInput: false, defaultCalls: pairCalls, callsMuted: false,
       fault: null, peakDb: checkTimer ? -20 : null, listenDb: monitoredSource ? -22 : null, canMonitor: !!target, monitoring: monitoredSource,
-      sources: [{ id: 'preview-mic', name: 'Microphone array' }] });
+      sources: [{ id: 'pc-mic', name: 'Microphone array' }] });
   };
   // A quiet tone for the simulated device. Preview never opens a capture endpoint.
   const sampleFixture = (durationMs) => {
@@ -162,11 +170,14 @@
     sendMicSetup();
   };
   const caseSample = (battery) => battery ? { pct: battery.pct, seenAt: Date.now() } : undefined;
+  let outputVolume = 42;
+  let outputMuted = false;
   const sendOutputRoute = () => {
     const device = devices.find((entry) => entry.id === attached);
     send({
       type: 'outputRoute', id: attached ?? 'pro', otherOutput: null,
-      defaultOutput: device ? { name: device.name, onPair: true } : { name: 'Speakers' },
+      defaultOutput: device ? { name: device.name, onPair: true, volume: outputVolume, muted: outputMuted,
+        volumeToken: state.connectionId, silence: outputMuted ? 'muted' : outputVolume === 0 ? 'zeroVolume' : undefined } : { name: 'Speakers' },
     });
   };
   const publish = () => {
@@ -223,11 +234,18 @@
     sendMicSetup();
   };
 
-  const translations = () => ({
-    labels: previewLocales[locale].labels,
-    lang: locale,
-    rtl: locale === 'ar-SA',
-  });
+  // Mirror Localization.Resolve for the product-facing screens. Keep the
+  // upstream license and Bluetooth service attribution in the preview too.
+  const translations = () => {
+    const labels = { ...previewLocales['en-US'].labels, ...previewLocales[locale].labels, 'app.name': 'Parity',
+      'about.serviceName': 'ParityBluetoothService' };
+    for (const key of Object.keys(labels)) {
+      if (key === 'legal.adapterBody' || /^(firstRun|pair|adapter|hotkeys|update)\./.test(key) ||
+          /^(tray\.(open|quit)|legal\.(firstRunBody|notAppleBody|trademarksBody|ownFeaturesTitle|ownFeaturesBody|thirdPartyBody|warrantyBody)|mic\.note|restart\.body|windows\.handsFreeDesc|osd\.conflict|toast\.(micModelFailed|settingsReset|webviewFailed|restartToFinish))$/.test(key))
+        labels[key] = labels[key].replaceAll('WPods', 'Parity');
+    }
+    return { labels, lang: locale, rtl: /^(ar|he|fa|ur)\b/.test(locale) };
+  };
 
   const initialize = () => {
     send({
@@ -241,6 +259,7 @@
       micCatalog, micConfig, mixer, hotkeys: { sounds: true, items: [] },
     });
     sendOutputRoute();
+    sendSpatial();
     const today = new Date();
     const localDay = new Date(today.getTime() - today.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
     send({ type: 'connectionActivity', day: localDay, devices: { pro: [null, 1670, 3200, 450, 5470, 3900, 2640] } });
@@ -305,7 +324,8 @@
         points.push({at,pct,low:pct,high:pct,charging,source:part === 'case' ? 'case' : 'device',chargedAt:charging ? at : null});
       }
     }
-    send({type:'batteryHistory',id,part,enabled,points,target:previewTargets.get(id+part) ?? 0});
+    send({type:'batteryHistory',id,part,enabled,points,target:previewTargets.get(id+part) ?? 0,
+      bothTarget:previewTargets.get(id+'both') ?? 0});
   };
   const onCommand = (command) => {
     const device = input();
@@ -320,7 +340,7 @@
         break;
       case 'setChargeAlert':
         previewTargets.set(command.id+command.name, command.value);
-        sendBatteryHistory(command.id, command.name);
+        sendBatteryHistory(command.id, previewHistoryPart);
         break;
       case 'watchHeadphoneLevel':
         watchHeadphoneLevel(command);
@@ -391,17 +411,18 @@
         publish();
         break;
       case 'setListeningMode':
-        if (!state) break;
+        if (!state?.ready || command.id !== attached || command.connectionId !== state.connectionId) break;
         state.listeningMode = command.mode;
         device.saved.listeningMode = command.mode;
-        send({ type: 'listeningMode', listeningMode: command.mode, id: command.id, request: command.request });
+        send({ type: 'listeningMode', listeningMode: command.mode, id: command.id, connectionId: state.connectionId, request: command.request });
         break;
       case 'setAdaptiveStrength':
-        if (!state || state.listeningMode !== 'adaptive') break;
+        if (!state?.ready || command.id !== attached || command.connectionId !== state.connectionId ||
+            state.listeningMode !== 'adaptive') break;
         state.adaptiveStrength = command.value;
         device.saved.adaptiveStrength = command.value;
-        send({ type: 'settings', settings: { adaptiveStrength: command.value } });
-        send({ type: 'adaptiveStrengthResult', id: command.id, request: command.request, status: 'confirmed' });
+        send({ type: 'settings', id: command.id, connectionId: state.connectionId, settings: { adaptiveStrength: command.value } });
+        send({ type: 'adaptiveStrengthResult', id: command.id, connectionId: state.connectionId, request: command.request, status: 'confirmed' });
         break;
       case 'setOnboardEq':
       case 'previewOnboardEq':
@@ -411,20 +432,32 @@
         if (command.type === 'setOnboardEq')
           send({ type: 'onboardEqResult', id: command.id, request: command.request, status: 'sent' });
         break;
+      case 'setOutputVolume':
+      case 'setOutputMute':
+        if (command.id !== attached || command.connectionId !== state.connectionId || command.request !== state.connectionId) break;
+        if (command.type === 'setOutputVolume') outputVolume = command.value;
+        else outputMuted = command.value;
+        sendOutputRoute();
+        break;
       case 'setSpatialPlayer':
         spatialSource = command.name;
-        send({ type: 'spotifySpatial', source: spatialSource, speakerAngle, level: spatialLevel, id: attached, mode: 'stereo', status: 'idle' });
+        sendSpatial();
+        break;
+      case 'setSpatialImmersion':
+        if (!['subtle', 'natural', 'spacious'].includes(command.name)) break;
+        immersion = command.name;
+        sendSpatial();
         break;
       case 'setSpatialLevel':
         spatialLevel = command.name;
-        send({ type: 'spotifySpatial', source: spatialSource, speakerAngle, level: spatialLevel, id: attached, mode: 'stereo', status: 'idle' });
+        sendSpatial();
         break;
       case 'setSpeakerAngle':
         speakerAngle = command.value;
-        send({ type: 'spotifySpatial', source: spatialSource, speakerAngle, level: spatialLevel, id: attached, mode: 'stereo', status: 'idle' });
+        sendSpatial();
         break;
       case 'spotifySpatialMode':
-        send({ type: 'spotifySpatial', id: command.id, source: spatialSource, speakerAngle, level: spatialLevel, mode: 'stereo', status: command.name === 'stereo' ? 'idle' : 'noPlayer' });
+        sendSpatial(command.id, command.name === 'stereo' ? 'idle' : 'noPlayer');
         break;
       case 'setGestureBinding':
       case 'setGestureSensitivity':
@@ -437,7 +470,8 @@
         send({ type: 'headMotion', id: command.id, status: 'unavailable', samples: 0, gesture: null });
         break;
       case 'readConnectionCheck':
-        send({ type: 'connectionCheck', request: command.request, service: 'running', serviceVersion: '',
+        if (command.id) send({ type: 'spatialPlaybackSummary', id: command.id, summary: null });
+        send({ type: 'connectionCheck', request: command.request, service: 'running', serviceVersion: update.serviceVersion,
           connected: command.id === attached && !!state?.ready, discovery: command.id ? 'watching' : 'pairFirst',
           knownEndpoints: true, playback: 'Preview speakers', callOutput: 'Preview speakers',
           callInput: 'Preview microphone', endpoints: { playback: true, callInput: true, callOutput: true },
@@ -450,15 +484,25 @@
         watchMic = command.value;
         micWatchRequest = command.request;
         if (!watchMic) {
+          undoInput = null;
           cancelCheck();
           monitoredSource = null;
         }
         sendMicSetup();
         break;
       case 'useAirPodsForCalls':
-        if (watchMic && state?.ready && command.id === 'pair-mic') airPodsCalls = true;
+      case 'chooseCallsInput':
+      case 'undoCallsInput': {
+        const current = airPodsCalls ? 'pair-mic' : 'pc-mic';
+        const undoing = command.type === 'undoCallsInput';
+        if (!watchMic || !state?.ready || command.request !== micWatchRequest ||
+            command.name !== current || command.id === current ||
+            command.id !== (undoing ? undoInput : command.type === 'chooseCallsInput' ? 'pc-mic' : 'pair-mic')) break;
+        airPodsCalls = command.id === 'pair-mic';
+        undoInput = undoing ? null : current;
         sendMicSetup();
         break;
+      }
       case 'recordMicCheck':
         if (!watchMic || checkTimer) break;
         if ((!state?.ready && command.id === 'pair-mic') || monitoredSource) {
@@ -536,6 +580,10 @@
         send({ type: 'hostSettings', id: target.id, host: target.host, handsFreeApplying: false });
         break;
       }
+      case 'setQuickControls':
+        prefs.quickControls = command.value;
+        send({ type: 'prefs', quickControls: prefs.quickControls });
+        break;
       case 'setSidebarOrder':
         prefs.sidebarOrder = command.ids;
         send({ type: 'prefs', sidebarOrder: prefs.sidebarOrder });

@@ -2,45 +2,48 @@
    error B3), which WPods can't work with. */
 import { setText } from '../dom';
 import { createConnectionDisclosure } from '../components/connectionCheck';
-import { bindAttr, t } from '../i18n';
-import { Art, Icon } from '../icons';
+import { post } from '../host';
+import { t } from '../i18n';
+import { Icon } from '../icons';
 import { LegalFoot } from './legal';
 import type { Ctx, Page } from './page';
 
 export const createUnsupported = (ctx: Ctx): Page => {
   const legal = LegalFoot(ctx);
   const check = createConnectionDisclosure();
-  const art = Art({ model: 'empty', class: 'wp-empty__art' });
-  bindAttr(art, 'aria-label', 'art.empty');
+  let heading!: HTMLHeadingElement;
   let body!: HTMLParagraphElement;
   let toLanguage!: HTMLButtonElement;
   const el = (
-    <div class="wp-page">
-      <div class="wp-empty">
-        {art}
-        <h1 class="wp-empty__title" l:text="adapter.title" />
-        <p class="wp-empty__body" role="alert" ref={body} />
+    <div class="wp-page wp-setup-recovery-page">
+      <div class="wp-setup-recovery wp-setup-recovery--unsupported">
+        <Icon name="bluetooth" class="wp-adapter-status" />
+        <h1 class="wp-setup-recovery__title" tabindex="-1" ref={heading} l:text="adapter.title" />
+        <p class="wp-setup-recovery__body" role="alert" ref={body} />
         <div class="wp-empty__actions">
           <button
             type="button"
-            class="wp-btn wp-btn--subtle"
-            ref={toLanguage}
+            class="wp-btn wp-btn--primary wp-btn--block"
             onclick={() => {
-              ctx.go('language');
+              post({ type: 'openBluetoothSettings' });
             }}
           >
-            <Icon name="globe" />
-            <span l:text="lang.title" />
+            <Icon name="bluetooth" />
+            <span l:text="empty.openBluetooth" />
           </button>
         </div>
         {check.el}
+        <button type="button" class="wp-btn wp-btn--subtle wp-setup-recovery__language" ref={toLanguage}
+          onclick={() => ctx.go('language')}>
+          <Icon name="globe" /><span l:text="lang.title" />
+        </button>
       </div>
       {legal.el}
     </div>
   ) as HTMLDivElement;
 
   return {
-    el,
+    el, initialFocus: heading,
     // Hooked to the title section because every section reruns on a language change.
     sections: {
       connectionCheck: check.paint,

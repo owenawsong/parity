@@ -9,7 +9,8 @@ const caseReading = element('case-reading');
 const connectionDelay = element('connection-delay');
 const controls = Object.fromEntries(['buds', 'scenario', 'theme'].map((key) => [key, element(key)]));
 const post = (message) => frame.contentWindow.postMessage({ pairsidePreview: true, ...message }, '*');
-const native = new URLSearchParams(location.search).has('desktop') && window.chrome?.webview;
+const previewOptions = new URLSearchParams(location.search);
+const native = previewOptions.has('desktop') && window.chrome?.webview;
 if (native) document.documentElement.dataset.desktop = '';
 
 const selectDevice = () => {
@@ -81,7 +82,7 @@ resizeGrip.addEventListener('pointermove', (event) => {
 resizeGrip.addEventListener('lostpointercapture', () => { drag = null; });
 
 frame.addEventListener('load', () => {
-  if (native) setMode('full');
+  if (native || document.documentElement.dataset.previewView === 'full') setMode('full');
   post({ theme: controls.theme.value, presentation: surface.dataset.mode, native: Boolean(native) });
   post({ connectionDelay: Number(connectionDelay.value) });
   selectDevice();

@@ -8,8 +8,12 @@ namespace WPods.Audio;
 internal static partial class AudioEndpoints
 {
 
-    internal sealed record PlayerStream(string AppId, string Image, bool OnPair, bool Active);
+    internal sealed record PlayerStream(string AppId, string Image, bool OnPair, bool Active, int ProcessId = 0, string? Endpoint = null);
     internal sealed record MediaPlayerRoute(string AppId, bool Playing, bool Paused);
+    internal sealed record EarTrack(string Title, string Artist, string Album, int Number);
+
+    internal static bool SameEarTrack(EarTrack? before, EarTrack? now, bool sameSession, bool mediaChanged) =>
+        before is not null ? before == now : sameSession && !mediaChanged;
 
     internal sealed record SpatialSession(string AppId, string Image, string Output, string Endpoint = "");
 
@@ -31,7 +35,7 @@ internal static partial class AudioEndpoints
                     {
                         string? name = null;
                         if (device.GetId(out var endpoint) < 0) continue;
-                        VisitAudioSessions(device, activeOnly: true, (app, image, _) =>
+                        VisitAudioSessions(device, activeOnly: true, (app, image, _, _) =>
                         {
                             if (string.IsNullOrEmpty(image)) return;
                             name ??= ReadFriendlyName(device) ?? "";
@@ -71,10 +75,12 @@ internal static partial class AudioEndpoints
                         try { onPair = ReadContainer(props) == pair; }
                         finally { Marshal.ReleaseComObject(props); }
                         var route = SpotifyRoute;
+                        string? endpoint = device.GetId(out string id) >= 0 ? id : null;
                         bool spatial = route != null && route.Address == address &&
-                            device.GetId(out string id) >= 0 && id.Equals(route.Endpoint, StringComparison.OrdinalIgnoreCase);
-                        VisitAudioSessions(device, activeOnly: externalActiveOnly, (app, image, active) => result.Add(new(app, image,
-                            onPair || spatial && (route!.WholeMix || Path.GetFileNameWithoutExtension(image).Equals(route.ProcessName, StringComparison.OrdinalIgnoreCase)), active)));
+                            string.Equals(endpoint, route.Endpoint, StringComparison.OrdinalIgnoreCase);
+                        VisitAudioSessions(device, activeOnly: externalActiveOnly, (app, image, active, pid) => result.Add(new(app, image,
+                            onPair || spatial && (route!.WholeMix || Path.GetFileNameWithoutExtension(image).Equals(route.ProcessName, StringComparison.OrdinalIgnoreCase)),
+                            active, (int)pid, endpoint)));
                     }
                     finally { Marshal.ReleaseComObject(device); }
                 }
@@ -85,7 +91,7 @@ internal static partial class AudioEndpoints
         return result;
     }
 
-    private static void VisitAudioSessions(IMMDevice device, bool activeOnly, Action<string, string, bool> visit)
+    private static void VisitAudioSessions(IMMDevice device, bool activeOnly, Action<string, string, bool, uint> visit)
     {
         Guid iid = typeof(IAudioSessionManager2).GUID;
         Marshal.ThrowExceptionForHR(device.Activate(ref iid, 0x17, 0, out object manager));
@@ -111,7 +117,7 @@ internal static partial class AudioEndpoints
                         length = 1024;
                         buffer = new StringBuilder((int)length);
                         string image = QueryFullProcessImageName(process, 0, buffer, ref length) ? buffer.ToString() : "";
-                        if (app.Length != 0 || image.Length != 0) visit(app, image, state == 1);
+                        if (app.Length != 0 || image.Length != 0) visit(app, image, state == 1, pid);
                     }
                     finally { Marshal.ReleaseComObject(instance); }
                 }
@@ -140,11 +146,27 @@ internal static partial class AudioEndpoints
         return found;
     }
 
-    private static bool MatchesIdentity(PlayerStream stream, string appId) =>
+    internal static bool MatchesIdentity(PlayerStream stream, string appId) =>
         string.Equals(stream.AppId, appId, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(stream.Image, appId, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(Path.GetFileName(stream.Image), appId, StringComparison.OrdinalIgnoreCase) ||
         string.Equals(Path.GetFileNameWithoutExtension(stream.Image), appId, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool CanResumePairPlayer(IReadOnlyList<PlayerStream> streams, string appId, bool? originalOutputStillMatches)
+    {
+        if (originalOutputStillMatches == false) return false;
+        bool found = false, dormantElsewhere = false;
+        foreach (var stream in streams)
+        {
+            if (!MatchesIdentity(stream, appId)) continue;
+            if (stream.OnPair) found = true;
+            else if (stream.Active) return false;
+            else dormantElsewhere = true;
+        }
+        // Windows keeps inactive session objects around after switching outputs.
+        // They cannot override the current, verified output of the paused app.
+        return originalOutputStillMatches == true || found && !dormantElsewhere;
+    }
 
     internal static (string? AppId, bool Ambiguous) FollowPlayer(
         IReadOnlyList<PlayerStream> streams, IReadOnlyList<MediaPlayerRoute> players)

@@ -15,6 +15,10 @@ internal sealed class HostWindow : NativeWindow, IDisposable
     private const uint VkA = 0x41;
     private const int SpiSetWorkArea = 0x002F;
     private const int WmPowerBroadcast = 0x0218;
+#if PAIRSIDE_LIVE
+    private const int PbtApmSuspend = 0x0004;
+    public event Action? SystemSuspending;
+#endif
     private const int PbtApmResumeAutomatic = 0x0012;
     public event Action? SystemResumed;
 
@@ -81,6 +85,11 @@ internal sealed class HostWindow : NativeWindow, IDisposable
     {
         switch (m.Msg)
         {
+#if PAIRSIDE_LIVE
+            case WmPowerBroadcast when m.WParam == PbtApmSuspend:
+                SystemSuspending?.Invoke();
+                break;
+#endif
             case WmPowerBroadcast when m.WParam == PbtApmResumeAutomatic:
                 SystemResumed?.Invoke();
                 break;

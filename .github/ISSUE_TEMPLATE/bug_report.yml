@@ -1,25 +1,27 @@
-name: Bug report
-description: Report a problem with Parity.
+name: Windows desktop bug
+description: Report a specific problem you encountered in the installed Parity app or service.
+title: "[Bug] "
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this form for a specific installed Windows bug. For feedback on the web preview, choose **Browser demo feedback**. To volunteer or share wider results from a physical setup, choose **Hardware compatibility / volunteer**.
+        All issue content and attachments are public. Please omit emails, names, serial numbers, Bluetooth addresses, full device paths, account details, private screenshots, recordings and full logs.
   - type: textarea
     id: problem
     attributes:
       label: What happened?
-      description: Include the steps to reproduce the problem and what you expected.
+      description: Include steps, what you expected, what you observed, and how often it occurs. If a channel went quiet, identify which ear, the phase (during recording, after Stop, during replay), and whether it recovered.
     validations:
       required: true
   - type: input
     id: parity-version
     attributes:
-      label: Parity version
+      label: Installed Parity version
+      description: Check About & legal, if available.
     validations:
       required: true
-  - type: input
-    id: airpods
-    attributes:
-      label: AirPods model and firmware
-      placeholder: AirPods Pro 3
   - type: input
     id: windows
     attributes:
@@ -28,11 +30,17 @@ body:
     validations:
       required: true
   - type: input
+    id: hardware
+    attributes:
+      label: AirPods model and firmware, if relevant
+      placeholder: AirPods Pro 2, firmware ...
+  - type: input
     id: bluetooth
     attributes:
-      label: Bluetooth adapter and WPods service version
+      label: Bluetooth setup, if relevant
+      description: Say desktop-only, Parity service, WPods or unknown. Include the actual running service version and USB model code/revision if available (no serials or full paths).
   - type: textarea
     id: details
     attributes:
-      label: Screenshots or relevant log excerpts
-      description: Parity logs are in %LOCALAPPDATA%\Pairside\Live\logs. Remove device addresses, personal names, and unrelated activity before attaching anything.
+      label: Optional redacted diagnostics
+      description: Preview the Troubleshooting connection report before sharing. A short relevant redacted excerpt or cropped screenshot can help. Please never upload full logs or personal data.

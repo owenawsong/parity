@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <UseWindowsForms>true</UseWindowsForms>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <DefineConstants>$(DefineConstants);PAIRSIDE_LIVE</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../../src/WPods/Core/FrontendGate.cs" Link="FrontendGate.cs" />
+    <Compile Include="../../../src/WPods/Core/DesktopSignals.cs" Link="DesktopSignals.cs" />
+    <Compile Include="../../../src/WPods/Core/AppIdentity.cs" Link="AppIdentity.cs" />
+    <Compile Include="../../../src/WPods/Ui/FrontendPrompt.cs" Link="FrontendPrompt.cs" />
+    <Compile Include="../../../src/WPods/Ui/NativeUi.cs" Link="NativeUi.cs" />
+  </ItemGroup>
+</Project>

@@ -1,4 +1,5 @@
 import { createSegmented } from './segmented';
+import { store } from '../state';
 import { setAttr, setClass } from '../dom';
 import type { LabelKey } from '../i18n';
 import { Icon, type IconName, Spinner } from '../icons';
@@ -104,12 +105,12 @@ export const createSwitch = (
   return { el, input };
 };
 
-const Step = (p: { n: string; title: LabelKey; desc: LabelKey }) => (
+const Step = (p: { n: string; title: LabelKey; desc?: LabelKey }) => (
   <li>
     <span class="wp-steps__icon t-body-strong" aria-hidden="true">{p.n}</span>
     <span>
       <span class="wp-steps__title" l:text={p.title} />
-      <span class="wp-steps__desc" l:text={p.desc} />
+      {p.desc ? <span class="wp-steps__desc" l:text={p.desc} /> : document.createDocumentFragment()}
     </span>
   </li>
 );
@@ -117,40 +118,47 @@ const Step = (p: { n: string; title: LabelKey; desc: LabelKey }) => (
 export const PairSteps = () => {
   const models = [
     {
-      value: 'front', label: 'pair.front',
+      value: 'front', label: 'pair.front', compatibility: 'pair.frontModels',
       steps: <ol class="wp-steps">
-        <Step n="1" title="pair.step1Title" desc="pair.frontModels" />
+        <Step n="1" title="pair.step1Title" />
         <Step n="2" title="pair.tapCase" desc="pair.step2Desc" />
         <Step n="3" title="pair.step3Title" desc="pair.step3Desc" />
       </ol>,
     },
     {
-      value: 'rear', label: 'pair.rear',
+      value: 'rear', label: 'pair.rear', compatibility: 'pair.rearModels',
       steps: <ol class="wp-steps">
-        <Step n="1" title="pair.step1Title" desc="pair.rearModels" />
-        <Step n="2" title="pair.step2Title" desc="pair.step2Desc" />
+        <Step n="1" title="pair.step1Title" />
+        <Step n="2" title="pair.step2Title" desc="pair.holdForWhite" />
         <Step n="3" title="pair.step3Title" desc="pair.step3Desc" />
       </ol>,
     },
     {
-      value: 'max', label: 'pair.max',
+      value: 'max', label: 'pair.max', compatibility: 'pair.maxModels',
       steps: <ol class="wp-steps">
-        <Step n="1" title="pair.maxButton" desc="pair.step2Desc" />
-        <Step n="2" title="pair.step3Title" desc="pair.step3Desc" />
+        <Step n="1" title="pair.maxReady" desc="pair.maxControl" />
+        <Step n="2" title="pair.maxButton" desc="pair.holdForWhite" />
+        <Step n="3" title="pair.step3Title" desc="pair.step3Desc" />
       </ol>,
     },
   ] as const;
   let instructions!: HTMLDivElement;
+  const captions = models.map(model => {
+    const caption = <span id={`pair-compat-${model.value}`} l:text={model.compatibility} /> as HTMLSpanElement;
+    caption.hidden = model.value !== 'front';
+    return caption;
+  });
   let resize: Animation | null = null;
   let reveal: Animation | null = null;
   const picker = createSegmented({
     name: 'pairModel', legend: 'pair.model', items: models.map(({ value, label }) => ({ value, label })),
     onChange: selected => {
-      const animate = instructions.isConnected && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const animate = instructions.isConnected && !store.reduceMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches;
       const previous = animate ? instructions.getBoundingClientRect().height : 0;
       resize?.cancel();
       reveal?.cancel();
       for (const model of models) (model.steps as HTMLElement).hidden = model.value !== selected;
+      captions.forEach((caption, index) => { caption.hidden = models[index].value !== selected; });
       if (animate) {
         const current = models.find(model => model.value === selected)?.steps as HTMLElement | undefined;
         const height = instructions.getBoundingClientRect().height;
@@ -163,8 +171,14 @@ export const PairSteps = () => {
     },
   });
   picker.set('front');
+  for (const model of models) {
+    picker.lockItem(model.value, false, `pair-compat-${model.value}`);
+  }
+  const compatibility = <p class="wp-pair-compat" /> as HTMLParagraphElement;
+  compatibility.append(...captions);
   const el = <div class="wp-pair-instructions">
     <span class="wp-pair-instructions__label" l:text="pair.model" />{picker.el}
+    {compatibility}
     <div class="wp-pair-instructions__steps" ref={instructions} />
   </div> as HTMLDivElement;
   for (const model of models) {

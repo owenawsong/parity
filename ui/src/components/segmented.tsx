@@ -6,6 +6,7 @@ import { Icon, type IconName } from '../icons';
 type SegItem<V extends string> = { value: V; label: LabelKey; icon?: IconName };
 export type Segmented<V extends string> = {
   el: HTMLFieldSetElement;
+  thumb: HTMLSpanElement;
   set: (value: V | null) => void;
   lockItem: (value: V, disabled: boolean, describedBy: string | null) => void;
   lock: (disabled: boolean) => void;
@@ -101,6 +102,7 @@ export const createSegmented = <V extends string>(o: {
 
   return {
     el,
+    thumb,
     set: (value) => {
       if (value === current) {
         return;

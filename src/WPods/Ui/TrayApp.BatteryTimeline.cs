@@ -15,9 +15,24 @@ internal sealed partial class TrayApp
     {
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         bool visibleChange = false;
+        (byte Pct, long At)? left = null, right = null;
+        void CheckBoth(ulong address)
+        {
+            if (left == null || right == null) return;
+            string id = Mac.Format(address);
+            int target = _batteryTimeline.AlertTarget(id, "both");
+            if (target == 0 || !_batteryTimeline.BothReached(id, left, right, now)) return;
+            _batteryTimeline.Save(now);
+            if (!_exiting)
+                _tray.ShowBalloonTip(10_000, DeviceName(address),
+                    Text("battery.bothNotice").Replace("{pct}", target.ToString()), ToolTipIcon.None);
+            if (address == _batteryWatch && _batteryPart is "left" or "right") visibleChange = true;
+        }
         void Record(ulong address, string part, Battery battery, long time, string source)
         {
             if (battery.Percent is not byte percent) return;
+            if (part == "left") left = (percent, time);
+            if (part == "right") right = (percent, time);
             var id = Mac.Format(address);
             if (_batteryTimeline.CrossedTarget(id, part, percent, time, now))
             {
@@ -51,13 +66,16 @@ internal sealed partial class TrayApp
                 else if (sample is not null)
                     Record(session.Address, part, sample.Value, sample.At, "device");
             }
+            CheckBoth(session.Address);
         }
         foreach (var device in _devices)
         {
             if (session?.Address != device.Address && _nearby.GetCaseBudBroadcast(device.Address) is { } buds)
             {
+                left = right = null;
                 Record(device.Address, "left", buds.Left, buds.SeenAt, "case");
                 Record(device.Address, "right", buds.Right, buds.SeenAt, "case");
+                CheckBoth(device.Address);
             }
             if (_nearby.GetCaseBroadcast(device.Address) is { } observed)
                 Record(device.Address, "case", observed.Battery, observed.SeenAt, observed.Direct ? "case" : "nearby");
@@ -103,15 +121,30 @@ internal sealed partial class TrayApp
             : null;
         PostMain(JsonSerializer.Serialize(new { type = "batteryHistory", id, part = _batteryPart,
             enabled = _batteryTimeline.Enabled(id), target = _batteryTimeline.AlertTarget(id, _batteryPart),
+            bothTarget = _batteryTimeline.AlertTarget(id, "both"),
             saveFailed = _batterySaveFailed, points, otherBudPoints }, PulseJson));
     }
 
     private void SetChargeAlert(ulong address, string? part, int target)
     {
-        if (address == 0 || _batteryWatch != address || part != _batteryPart || !MainLive || _mainCompact ||
+        if (address == 0 || _batteryWatch != address || part is null || !MainLive || _mainCompact ||
+            (part != _batteryPart && !(part == "both" && _batteryPart is "left" or "right")) ||
             target is not (0 or 80 or 90 or 100)) return;
         long now = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         string id = Mac.Format(address);
+        byte? current = part == "both"
+            ? LowerKnown(RecentBattery(address, id, "left", now), RecentBattery(address, id, "right", now))
+            : RecentBattery(address, id, part, now);
+        _batteryTimeline.SetAlert(id, part, target, now, current);
+        _batterySaveFailed = !_batteryTimeline.Save(now);
+        SendBatteryHistory();
+
+        static byte? LowerKnown(byte? l, byte? r) =>
+            l.HasValue && r.HasValue ? Math.Min(l.Value, r.Value) : l ?? r;
+    }
+
+    private byte? RecentBattery(ulong address, string id, string part, long now)
+    {
         var recent = _batteryTimeline.Read(id, part, now).LastOrDefault();
         long newest = recent?.At ?? 0;
         byte? current = recent != null && now - newest <= 90_000 ? recent.Pct : null;
@@ -130,11 +163,10 @@ internal sealed partial class TrayApp
         }
         if (_session?.Address == address &&
             _session.State.BatteryReportAt(Array.IndexOf(BatteryTimeline.Parts, part)) is { } sessionReport &&
-            now - sessionReport.At <= 90_000 && sessionReport.At >= newest)
+            sessionReport.At <= now && now - sessionReport.At <= 90_000 && sessionReport.At >= newest &&
+            sessionReport.Value.Percent != null)
             current = sessionReport.Value.Percent;
-        _batteryTimeline.SetAlert(id, part, target, now, current);
-        _batterySaveFailed = !_batteryTimeline.Save(now);
-        SendBatteryHistory();
+        return current;
     }
 }
 #endif

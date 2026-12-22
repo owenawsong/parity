@@ -26,7 +26,8 @@ const createReading = (part: 'left' | 'right' | 'case' | 'max' | 'buds') => {
       setHidden(bolt, !battery.charging);
       setClass(el, 'wp-battery--low', battery.pct < 10 && !battery.charging);
       setClass(el, 'wp-battery--warn', battery.pct >= 10 && battery.pct < 30 && !battery.charging);
-      meter.style.setProperty('--charge', `${Math.max(0, Math.min(100, battery.pct))}%`);
+      const charge = `${Math.max(0, Math.min(100, battery.pct))}%`;
+      if (meter.style.getPropertyValue('--charge') !== charge) meter.style.setProperty('--charge', charge);
       const summary = t('battery.sr', { part: t(`battery.${part}`), pct: battery.pct });
       setAttr(el, 'aria-label', battery.charging
         ? `${summary}, ${t('battery.charging').toLowerCase()}`

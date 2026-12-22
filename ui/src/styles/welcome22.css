@@ -1,0 +1,370 @@
+/* The art keeps its native aspect ratio. Nothing is painted over the hardware. */
+.wp-welcome__content {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  align-items: center;
+  max-width: 408px;
+  width: 100%;
+  margin: auto;
+  padding-block: 12px;
+  gap: 16px;
+}
+.wp-welcome__product {
+  display: grid;
+  place-items: center;
+  contain: size;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  height: clamp(180px, 46vw, 244px);
+  pointer-events: none;
+}
+.wp-welcome__product :is(video,img) {
+  grid-area: 1/1;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+.wp-welcome__buds {
+  display: grid;
+  grid-area: 1/1;
+  grid-template-columns: repeat(2, minmax(0,1fr));
+  grid-template-rows: minmax(0,1fr);
+  height: 75%;
+  aspect-ratio: 1.38;
+  max-width: min(85%, 260px);
+  direction: ltr;
+}
+.wp-welcome__buds img { grid-area: auto; }
+.wp-welcome__setup { display: grid; min-width: 0; align-content: center; grid-template-columns: minmax(0, 1fr); }
+.wp-welcome__intro { text-align: center; min-width: 0; }
+.wp-welcome__heading {
+  color: var(--text-primary);
+  font: 600 clamp(27px, 6.2vw, 38px)/1.13 var(--font-display);
+  letter-spacing: -.035em;
+  text-wrap: balance;
+  margin: 0;
+}
+.wp-welcome__description {
+  margin: 8px auto 0;
+  max-width: min(100%, 39ch);
+  font: 400 15px/1.5 var(--font-text);
+  color: var(--text-secondary);
+  text-wrap: balance;
+  hyphens: none;
+}
+.wp-welcome__description p { margin: 0; }
+.wp-welcome__description strong {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  text-overflow: ellipsis;
+  color: var(--text-primary);
+  font-weight: 600;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+@media (max-height: 600px) {
+  .wp-welcome__description strong { -webkit-line-clamp: 1; }
+}
+.wp-welcome__startup {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  margin-block: 24px 12px;
+  padding: 16px;
+  background: var(--surface-card);
+  border-radius: 16px;
+}
+.wp-welcome__choice { cursor: pointer; flex: 1; min-width: 0; }
+.wp-welcome__startup .wp-row__title { color: var(--text-primary); font-weight: 600; }
+.wp-welcome__choice > span:last-child {
+  display: block;
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  text-wrap: pretty;
+  hyphens: none;
+}
+.wp-welcome .wp-welcome__start { min-height: 44px; border-radius: 12px; font-size: 14px; font-weight: 600; }
+.wp-welcome .wp-disclaimer { max-width: none; margin: 8px 0 0; padding: 0; gap: 0 14px; }
+.wp-welcome .wp-disclaimer :is(summary,button) { min-height: 32px; font-size: 12px; gap: 5px; }
+.wp-welcome .wp-disclaimer summary { cursor: pointer; }
+.wp-welcome .wp-disclaimer summary .wp-icon { width: 12px; }
+.wp-welcome .wp-disclaimer p { margin: 4px 0; line-height: 1.55; color: var(--text-secondary); }
+/* Let the illustration give up space before pushing the action below the fold.
+   Keep a real minimum so large text and long translations can scroll normally. */
+@media (max-width: 759px) and (min-height: 448px) {
+  .wp-page.wp-welcome { flex: 1 1 auto; min-height: 0; }
+  .wp-welcome__content { display: flex; flex-direction: column; min-height: 0; }
+  .wp-welcome__product { width: 100%; min-height: 86px; }
+  .wp-welcome__setup { width: 100%; flex: none; }
+}
+@media (max-width: 759px) and (max-height: 575px) {
+  .wp-welcome__product { height: 138px; }
+  .wp-welcome__content { gap: 7px; padding-block: 0; }
+  .wp-welcome__startup { margin-block: 12px; padding: 12px; }
+  .wp-welcome__description { margin-top: 7px; }
+  .wp-welcome .wp-disclaimer { margin-top: 5px; }
+}
+@media (min-width: 760px) {
+  .wp-welcome__content {
+    max-width: 900px;
+    grid-template-columns: minmax(0,1.08fr) minmax(310px,.92fr);
+    gap: clamp(40px,5vw,64px);
+    padding: 24px;
+  }
+  .wp-welcome__product { height: auto; min-height: clamp(245px, 39vw, 360px); align-self: stretch; }
+  .wp-welcome__setup { align-self: stretch; }
+  .wp-welcome__intro { text-align: start; }
+  .wp-welcome__description { margin-inline: 0; font-size: 15px; text-wrap: pretty; }
+}
+
+.wp-body:is([data-page='empty'], [data-page='pair']) { container: pairing / inline-size; }
+.wp-body[data-page='empty'] .wp-pair-page--empty {
+  inline-size: min(100%, 448px);
+  max-inline-size: none;
+  gap: 12px;
+  padding-block-start: 4px;
+  margin-block: auto;
+  justify-content: safe center;
+}
+.wp-pair-heading { text-align: start; text-wrap: balance; }
+.wp-pair-heading p { margin-top: 4px; font-size: 13px; text-wrap: pretty; }
+.wp-pair-page--empty .wp-pair-links { justify-content: center; gap: 4px 22px; }
+.wp-pair-page .wp-pair-links .wp-link { font-size: 13px; min-height: 32px; }
+.wp-pair-page--empty .wp-pair-links .wp-link { color: var(--text-secondary); }
+.wp-pair-page--empty .wp-pair-links .wp-link:nth-child(2),
+.wp-pair-page--empty .wp-pair-links .wp-link:is(:hover,:focus-visible) { color: var(--accent-text); }
+.wp-pair-page .wp-pair-card {
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-areas: "label" "chooser" "compatibility" "device" "guide" "action";
+  grid-template-rows: auto;
+  gap: 12px;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  overflow: visible;
+}
+.wp-pair-card .wp-pair-instructions { display: contents; }
+.wp-pair-card .wp-pair-instructions__label { grid-area: label; display: none; }
+.wp-body[data-page='pair'] .wp-pair-card .wp-pair-instructions__label {
+  display: block;
+  font-size: 13px;
+  font-weight: 550;
+  margin: 0 0 -6px;
+}
+.wp-pair-page--empty .wp-pair-card { grid-template-areas: "chooser" "compatibility" "device" "guide" "action"; }
+.wp-pair-card .wp-seg { grid-area: chooser; margin: 0; min-height: 36px; background: var(--surface-card); }
+.wp-pair-card .wp-seg__face { min-height: 32px; font-weight: 500; }
+.wp-pair-card .wp-seg__input:checked + .wp-seg__face { font-weight: 600; }
+.wp-pair-card .wp-seg__input:focus-visible + .wp-seg__face { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+.wp-pair-card .wp-seg__label { overflow-wrap: anywhere; }
+.wp-pair-compat {
+  grid-area: compatibility;
+  margin: -4px 0 0;
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: center;
+}
+.wp-pair-card .wp-pair-instructions__steps {
+  grid-area: guide;
+  align-self: start;
+  padding: 16px;
+  background: var(--surface-card);
+  border-radius: 16px;
+}
+.wp-pair-card .wp-steps { gap: 12px; }
+.wp-pair-card .wp-steps li { grid-template-columns: 16px minmax(0, 1fr); gap: 10px; }
+.wp-pair-card .wp-steps__icon {
+  inline-size: 16px; block-size: 20px;
+  font: 600 14px/20px var(--font-text);
+  font-variant-numeric: tabular-nums;
+  background: transparent;
+  color: var(--text-secondary);
+}
+.wp-pair-card .wp-steps__title { font-size: 14px; line-height: 20px; font-weight: 600; }
+.wp-pair-card .wp-steps__desc { line-height: 1.4; font-size: 13px; }
+.wp-pair-page .wp-pair-card .wp-pair-card__footer {
+  grid-area: action; flex-flow: column nowrap; align-items: stretch; gap: 8px;
+  border: 0; padding: 0;
+}
+.wp-pair-page .wp-pair-card__after { flex-basis: auto; display: grid; gap: 4px; line-height: 1.5; font-size: 13px; }
+.wp-pair-card__after:empty { position: absolute; }
+.wp-pair-card__after p { margin: 0; }
+.wp-pair-card__after p:first-child { color: var(--text-primary); font-weight: 550; }
+.wp-pair-page .wp-pair-card__footer .wp-btn { width: 100%; min-height: 44px; border-radius: 12px; }
+.wp-pair-art {
+  grid-area: device;
+  display: grid;
+  grid-template: minmax(0,1fr) / minmax(0,1fr);
+  place-items: center;
+  block-size: clamp(125px, 26vh, 210px);
+  pointer-events: none;
+  direction: ltr;
+  container-type: size;
+}
+.wp-pair-art > span {
+  display: none;
+  position: relative;
+  grid-area: 1/1;
+  inline-size: min(100%, calc(var(--art-ratio) * 100cqb));
+  aspect-ratio: var(--art-ratio);
+}
+.wp-pair-art__front { --art-ratio: 1.2963; --locator-x: 50%; --locator-y: 53.5%; --locator-size: 8.5%; }
+.wp-pair-art__rear { --art-ratio: 1.2963; --locator-x: 50.2%; --locator-y: 63.4%; --locator-size: 9.5%; }
+.wp-pair-art__max { --art-ratio: .95714; --locator-x: 79.5%; --locator-y: 51.4%; --locator-size: 7%; }
+.wp-pair-art > span::after {
+  content: '';
+  position: absolute;
+  left: var(--locator-x);
+  top: var(--locator-y);
+  translate: -50% -50%;
+  inline-size: max(10px, var(--locator-size));
+  aspect-ratio: 1;
+  border: 1.5px solid var(--accent);
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px var(--on-accent);
+}
+.wp-pair-card:has(input[value='front']:checked) .wp-pair-art__front,
+.wp-pair-card:has(input[value='rear']:checked) .wp-pair-art__rear,
+.wp-pair-card:has(input[value='max']:checked) .wp-pair-art__max { display: block; }
+.wp-pair-art img { display: block; height: 100%; width: 100%; object-fit: contain; }
+@media (max-height: 690px) {
+  .wp-body[data-page='empty'] .wp-pair-page--empty { gap: 9px; }
+  .wp-pair-page .wp-pair-card { gap: 10px; }
+  .wp-pair-art { block-size: clamp(108px, 27vh, 176px); }
+}
+@container pairing (max-width: 385px) {
+  .wp-pair-art { block-size: clamp(96px, 24vh, 155px); }
+  .wp-pair-card .wp-pair-instructions__steps { padding: 12px; }
+  .wp-pair-card .wp-steps__desc { hyphens: none; }
+  .wp-pair-card .wp-steps { gap: 10px; }
+  .wp-pair-card .wp-seg__label { font-size: 12px; }
+  .wp-pair-card .wp-seg__face { padding-inline: 3px; }
+}
+@container pairing (min-width: 638px) {
+  .wp-body[data-page='empty'] .wp-pair-page--empty,
+  .wp-body[data-page='pair'] > :is(.wp-content-heading,.wp-pair-page) { inline-size: min(100%, 790px); }
+  .wp-body[data-page='empty'] .wp-pair-page--empty { margin-block: auto; padding: 16px 0; gap: 28px; }
+  .wp-pair-page .wp-pair-card {
+    grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+    grid-template-areas: "device label" "device chooser" "device compatibility" "device guide" "device action";
+    grid-template-rows: auto;
+    gap: 12px 32px;
+  }
+  .wp-pair-page--empty .wp-pair-card {
+    grid-template-areas: "device chooser" "device compatibility" "device guide" "device action";
+  }
+  .wp-pair-card .wp-steps { gap: 16px; }
+  .wp-pair-art { block-size: 100%; contain: size; align-self: stretch; }
+}
+@media (max-height: 690px) {
+  @container pairing (max-width: 637px) {
+    .wp-pair-card:has(.wp-pair-card__after:not(:empty)) .wp-pair-art {
+      block-size: clamp(72px, 16vh, 112px);
+    }
+  }
+}
+@media (max-height: 520px) {
+  .wp-body[data-page='empty'] .wp-pair-page--empty { gap: 8px; padding-block: 0; }
+  .wp-pair-page .wp-pair-card { gap: 10px; }
+  .wp-pair-card .wp-pair-instructions__steps { min-block-size: 0; }
+  .wp-pair-card .wp-steps { gap: 8px; }
+}
+@media (max-width: 759px) and (max-height: 520px) {
+  .wp-pair-art { block-size: clamp(68px, 18vh, 100px); }
+  .wp-pair-card:has(.wp-pair-card__after:not(:empty)) .wp-pair-art { block-size: clamp(56px, 15vh, 80px); }
+  .wp-welcome__product { height: clamp(78px, 28vh, 138px); }
+}
+@media (max-width: 759px) and (max-height: 447px) {
+  .wp-welcome__content {
+    max-width: 490px;
+    grid-template-columns: clamp(66px, 22vw, 104px) minmax(0, 1fr);
+    gap: 9px 12px;
+  }
+  .wp-welcome__product { height: clamp(64px, 20vh, 86px); }
+  .wp-welcome__setup { display: contents; }
+  .wp-welcome__setup > :not(header) { grid-column: 1 / -1; }
+  .wp-welcome__intro { text-align: start; }
+  .wp-welcome__heading { font-size: clamp(20px, 6vw, 26px); }
+  .wp-welcome__description { margin: 4px 0 0; font-size: 13px; line-height: 1.4; text-wrap: pretty; }
+  .wp-welcome__startup { margin-block: 3px 0; padding: 10px 12px; }
+  .wp-welcome .wp-disclaimer { margin-top: 0; }
+}
+@media (max-height: 520px) {
+  @container pairing (300px <= width < 638px) {
+    .wp-pair-page .wp-pair-card {
+      grid-template-columns: minmax(0, 1fr) clamp(64px, 20cqi, 112px);
+      grid-template-areas: "label label" "chooser chooser" "compatibility compatibility" "guide device" "action action";
+      grid-template-rows: auto;
+      gap: 8px;
+    }
+    .wp-pair-page--empty .wp-pair-card { grid-template-areas: "chooser chooser" "compatibility compatibility" "guide device" "action action"; }
+    .wp-pair-card .wp-pair-instructions__steps { padding: 12px; }
+    .wp-pair-card .wp-steps li { gap: 6px; }
+    .wp-pair-page .wp-pair-card .wp-pair-art { block-size: min(100%, 132px); contain: size; align-self: center; }
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .wp-pair-card:not(.wp-pair-card--quiet) .wp-pair-art > span {
+    animation: wp-illustrate var(--dur-slow) var(--ease-standard) both;
+  }
+  .wp-pair-card:not(.wp-pair-card--quiet) .wp-pair-art > span::after {
+    animation: wp-locate var(--dur-slow) var(--ease-standard) both;
+  }
+  @keyframes wp-illustrate { from { opacity: .3; transform: translateY(4px) scale(.97); } }
+  @keyframes wp-locate { from { opacity: .2; scale: 1.25; } }
+}
+
+/* Setup interruptions retain a clear next action and let the user expand diagnostics on demand. */
+.wp-setup-recovery-page { gap: 16px; }
+.wp-setup-recovery {
+  width: min(100%, 416px);
+  margin: auto;
+  padding-block: 12px;
+  display: grid;
+  gap: 12px;
+  text-align: start;
+}
+.wp-setup-recovery > :is(.wp-adapter-status, .wp-setup-recovery__icon) {
+  inline-size: 32px;
+  block-size: 32px;
+  color: var(--text-secondary);
+  margin-block-end: 4px;
+}
+.wp-setup-recovery > .wp-adapter-status { color: var(--warning-text); }
+.wp-setup-recovery__title {
+  color: var(--text-primary);
+  margin: 0;
+  font: 600 clamp(24px,5vw,30px)/1.2 var(--font-display);
+  letter-spacing: -.025em;
+  text-wrap: balance;
+}
+.wp-setup-recovery__body { margin: 0; font-size: 14px; line-height: 1.55; color: var(--text-secondary); }
+.wp-setup-recovery .wp-empty__actions { max-width: none; margin-block-start: 8px; gap: 8px; }
+.wp-setup-recovery .wp-empty__actions > .wp-btn { min-height: 44px; border-radius: 12px; }
+.wp-setup-recovery .wp-connection-disclosure {
+  width: 100%;
+  margin: 4px 0 0;
+  border-radius: 16px;
+  background: var(--surface-card);
+}
+.wp-setup-recovery .wp-connection-disclosure > summary { min-height: 44px; padding-inline: 16px; }
+.wp-setup-recovery__language { justify-self: start; min-height: 32px; padding-inline: 0; }
+.wp-setup-recovery-page > .wp-legal-foot { padding-block-end: 4px; }
+.wp-setup-recovery--restart { max-width: 350px; }
+@media (max-height: 520px) {
+  .wp-setup-recovery { gap: 8px; padding-block: 0; }
+  .wp-setup-recovery > :is(.wp-adapter-status, .wp-setup-recovery__icon) { inline-size: 24px; block-size: 24px; }
+}
+@media (forced-colors: active) {
+  .wp-welcome__startup, .wp-pair-card .wp-pair-instructions__steps, .wp-setup-recovery .wp-connection-disclosure {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+  .wp-setup-recovery > .wp-adapter-status { color: CanvasText; }
+}

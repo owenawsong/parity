@@ -44,35 +44,44 @@ export function createLayoutPreferences(ctx: Ctx) {
     (forward ? rows[next].down : rows[next].up).focus({ preventScroll: true });
   }
   const rows = sidebarPages.map((_, index) => {
-    let title!: HTMLSpanElement, up!: HTMLButtonElement, down!: HTMLButtonElement;
+    let title!: HTMLSpanElement, icon!: HTMLSpanElement, up!: HTMLButtonElement, down!: HTMLButtonElement;
     const row = (
-      <li><span ref={title} />
+      <li><span class="wp-row__lead" ref={icon} /><span ref={title} />
         <button type="button" ref={up} onclick={() => move(index, -1)}><Icon name="chevron-down" /></button>
         <button type="button" ref={down} onclick={() => move(index, 1)}><Icon name="chevron-down" /></button>
       </li>
     );
     setDisabled(up, index === 0);
     setDisabled(down, index === sidebarPages.length - 1);
-    return { row, title, up, down };
+    return { row, title, icon, up, down };
   });
   const list = document.createElement('ol');
   list.append(...rows.map(item => item.row));
   let reset!: HTMLButtonElement;
   const order = (
-    <details class="wp-sidebar-editor">
-      <summary><span l:text="layout.sidebar" /><Icon name="chevron-down" /></summary>
+    <details class="wp-settings-fold wp-sidebar-editor">
+      <summary class="wp-row">
+        <span class="wp-row__lead"><Icon name="controls" /></span>
+        <span class="wp-row__text"><span class="wp-row__title" l:text="layout.sidebar" /></span>
+        <Icon name="chevron-down" />
+      </summary>
       {list}
       <button type="button" class="wp-link" ref={reset} l:text="layout.resetOrder"
         onclick={() => saveOrder(sidebarPages.map(item => item.page))} />
     </details>
   ) as HTMLDetailsElement;
   const size = (<button class="wp-row wp-row--nav wp-reset-size" type="button" onclick={() => post({ type: 'restoreWindowSize' })}>
-    <span class="wp-row__lead"><Icon name="window" /></span><span l:text="layout.restoreSize" />
+    <span class="wp-row__lead"><Icon name="window" /></span><span class="wp-row__title" l:text="layout.restoreSize" />
   </button>) as HTMLButtonElement;
   function render() {
     const sequence = orderedPages(store.sidebarOrder);
     sequence.forEach((entry, i) => {
       const page = t(entry.label);
+      const icon = rows[i].icon;
+      if (icon.dataset.page !== entry.page) {
+        icon.dataset.page = entry.page;
+        icon.replaceChildren(Icon({ name: entry.icon }));
+      }
       setText(rows[i].title, page);
       setAttr(rows[i].up, 'aria-label', t('layout.up', { page }));
       setAttr(rows[i].down, 'aria-label', t('layout.down', { page }));

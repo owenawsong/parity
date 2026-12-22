@@ -4,7 +4,7 @@ import { createFrame, setClass, setHidden } from '../dom';
 const MIN_THUMB = 24;
 const INSET = 2;
 const IDLE_MS = 650;
-const MAX_FADE = 42;
+const MAX_FADE = 24;
 
 export const createOverlayScroll = (scroller: HTMLElement): HTMLElement => {
   let travel = 0;
@@ -22,7 +22,7 @@ export const createOverlayScroll = (scroller: HTMLElement): HTMLElement => {
     const scrollTop = Math.max(0, scroller.scrollTop);
     const remaining = total - view - scrollTop;
     // Bottom padding can still scroll after the last control is fully visible.
-    const nextFade = Math.min(MAX_FADE, Math.round(view * 0.16), Math.max(0, Math.floor(remaining - bottomPadding)));
+    const nextFade = Math.min(MAX_FADE, Math.round(view * 0.09), Math.max(0, Math.floor(remaining - bottomPadding)));
     if (nextFade !== fade) {
       fade = nextFade;
       scroller.style.setProperty('--scroll-fade', fade + 'px');

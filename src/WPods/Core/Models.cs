@@ -34,6 +34,9 @@ public static class Models
         const DeviceCapabilities max2 = max1 | DeviceCapabilities.Adaptive | DeviceCapabilities.ConversationAwareness
             | DeviceCapabilities.PersonalizedVolume | DeviceCapabilities.SleepDetection;
 
+        AirPodsModel airPods5Model = new("AirPods 5", "airpods4", airPods4Anc, false);
+        AirPodsModel pro2Model = new("AirPods Pro 2", "pro", pro2, false);
+        AirPodsModel max1Model = new("AirPods Max 1", "max", max1, true, StereoMic: false);
         (AirPodsModel Model, ushort[] Ids, string[] Numbers)[] table =
         [
             (new("AirPods 1", "airpods", airPods12, false, StereoMic: false), [0x2002], ["A1523", "A1722"]),
@@ -41,12 +44,16 @@ public static class Models
             (new("AirPods 3", "airpods3", airPods3, false, StereoMic: false), [0x2013], ["A2565", "A2564"]),
             (new("AirPods 4", "airpods4", airPods4, false), [0x2019], ["A3053", "A3050", "A3054"]),
             (new("AirPods 4 (ANC)", "airpods4", airPods4Anc, false), [0x201B], ["A3056", "A3055", "A3057"]),
-            (new("AirPods 5", "airpods4", airPods4Anc, false), [0x2030, 0x2036], ["A3531", "A3532", "A3533", "A3439", "A3440", "A3441"]),
+            // Bluetooth aliases from the B868e and B868m mappings in macOS CoreBluetoothUI.
+            (airPods5Model, [0x2036, 0x2037], ["A3531", "A3532", "A3533"]),
+            (airPods5Model, [0x2030, 0x2032], ["A3439", "A3440", "A3441"]),
             (new("AirPods Pro 1", "pro", pro1, false, StereoMic: false), [0x200E], ["A2084", "A2083"]),
-            (new("AirPods Pro 2", "pro", pro2, false), [0x2014, 0x2024], ["A2931", "A2699", "A2698", "A3047", "A3048", "A3049"]),
+            (pro2Model, [0x2014], ["A2931", "A2699", "A2698"]),
+            (pro2Model, [0x2024], ["A3047", "A3048", "A3049"]),
             (new("AirPods Pro 3", "pro", pro2 | DeviceCapabilities.HeartRate, false), [0x2027], ["A3063", "A3064", "A3065"]),
-            (new("AirPods Max 1", "max", max1, true, StereoMic: false), [0x200A, 0x201F], ["A2096", "A3184"]),
-            (new("AirPods Max 2", "max", max2, true), [], ["A3454"]),
+            (max1Model, [0x200A], ["A2096"]),
+            (max1Model, [0x201F], ["A3184"]),
+            (new("AirPods Max 2", "max", max2, true), [0x202D], ["A3454"]),
         ];
         var byId = new Dictionary<ushort, AirPodsModel>();
         var numberById = new Dictionary<ushort, string>();

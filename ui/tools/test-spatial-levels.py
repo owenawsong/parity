@@ -11,7 +11,7 @@ def main():
         "node", "--input-type=module", "-e",
         """import {build} from 'esbuild';
         const result = await build({entryPoints:['src/components/spatialStage.ts'],bundle:true,
-          format:'iife',globalName:'pairside',loader:{'.ogg':'binary'},write:false});
+          format:'iife',globalName:'pairside',loader:{'.ogg':'binary','.bin':'binary'},write:false});
         process.stdout.write(result.outputFiles[0].text);""",
     ], cwd=ui).decode()
     with sync_playwright() as runner:

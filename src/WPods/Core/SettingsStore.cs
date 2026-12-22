@@ -34,6 +34,8 @@ public sealed record HostSettings
     public bool SleepPause { get; init; }
     public int? EarResumeSeconds { get; init; }
     public bool AutomaticPulse { get; init; }
+    // Local practice display calibration. No motion history or sensor readings are stored.
+    public bool ReversePracticePitch { get; init; }
     /// <summary>Saved mic mode; <see cref="MicConfig.EffectiveMode"/> gives the one that runs.</summary>
     [JsonConverter(typeof(MicModeJsonConverter))]
     public MicMode MicMode { get; init; }
@@ -61,6 +63,22 @@ public sealed record UiPrefs
     public double WindowHeight { get; init; } = AppIdentity.IsPairside ? 648 : 640;
     public double WindowWidth { get; init; } = AppIdentity.IsPairside ? 529 : 640;
     public string[] SidebarOrder { get; init; } = [];
+    // Tray visibility only. Conversation, personalized volume, ear detection, media, spatial, volume.
+    // Older files omit this property. The generated reader supplies zero for
+    // missing non-nullable integers, but zero deliberately hides every shortcut.
+    public const int DefaultQuickControls = 0b111001;
+    public int? QuickControls { get; init; } = DefaultQuickControls;
+    public bool QuickAudioConfigured { get; init; }
+    // Missing on older profiles. An explicit false keeps the optional compact layout.
+    public bool? LargeTrayArtwork { get; init; } = true;
+    public bool HideOverviewPlayer { get; init; }
+    // Only migrate untouched defaults. A manually chosen layout can match a past default.
+    internal static int QuickLayout(int? saved, bool configured) => saved switch
+    {
+        0b1011 or 0b111011 when !configured => DefaultQuickControls,
+        >= 0 and <= 63 => saved.Value,
+        _ => DefaultQuickControls,
+    };
     public string[] AutoConnectDevices { get; init; } = [];
     public Dictionary<string, string> MaxFinishes { get; init; } = new(StringComparer.OrdinalIgnoreCase);
     public string NodAction { get; init; } = "playPause";
@@ -68,6 +86,9 @@ public sealed record UiPrefs
     public string SpatialPlayer { get; init; } = "windowsMix";
     public string[] FollowPlaybackDevices { get; init; } = [];
     public int SpatialSpeakerAngle { get; init; } = 30;
+    public string SpatialImmersion { get; init; } = "natural";
+    internal static string? ParseSpatialImmersion(string? value) =>
+        value is "subtle" or "natural" or "spacious" ? value : null;
     public string SpatialLevel { get; init; } = "boost";
     public Dictionary<string, PcEqProfile>? PcEqualizers { get; init; }
     public Dictionary<string, AppSoundProfile>? AppSoundProfiles { get; init; }
@@ -82,6 +103,7 @@ public sealed record UiPrefs
     public bool FirstRunDone { get; init; }
     /// <summary>Version whose "update available" note the user dismissed.</summary>
     public string? DismissedUpdate { get; init; }
+    public bool IncludePreviewReleases { get; init; } = true;
     /// <summary>The Mixer page hides unplugged endpoints (picked ones always show).</summary>
     public bool MixerHideDisconnected { get; init; }
     /// <summary>The Mixer page hides endpoints disabled in Windows (picked ones always show).</summary>
@@ -572,10 +594,13 @@ public sealed class SettingsStore
             _ui = ui with
             {
                 SidebarOrder = ui.SidebarOrder ?? [],
+                QuickControls = UiPrefs.QuickLayout(ui.QuickControls, ui.QuickAudioConfigured),
+                LargeTrayArtwork = ui.LargeTrayArtwork ?? true,
                 AutoConnectDevices = ui.AutoConnectDevices ?? [],
                 MaxFinishes = ui.MaxFinishes ?? new(StringComparer.OrdinalIgnoreCase),
                 Theme = ui.Theme ?? UiPrefs.Default.Theme,
                 Language = ui.Language ?? UiPrefs.Default.Language,
+                SpatialImmersion = UiPrefs.ParseSpatialImmersion(ui.SpatialImmersion) ?? UiPrefs.Default.SpatialImmersion,
             };
             if (!UiPrefs.IsGestureAction(_ui.NodAction)) _ui = _ui with { NodAction = UiPrefs.Default.NodAction };
             if (!UiPrefs.IsGestureAction(_ui.ShakeAction)) _ui = _ui with { ShakeAction = UiPrefs.Default.ShakeAction };

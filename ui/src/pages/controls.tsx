@@ -125,13 +125,18 @@ export const createControls = (ctx: Ctx): Page => {
     items: [...stemItems],
     onPick: (mode) => {
       const d = current();
-      const on = !stemChecked.has(mode);
-      if (!d || !live(d)?.ready || !availableModes.has(mode) || (!on && stemChecked.size <= STEM_MIN)) {
+      if (!d || !live(d)?.ready || !availableModes.has(mode)) {
+        return;
+      }
+      // A second click can arrive before the optimistic selection has rendered.
+      const selected = new Set(d.stemModes.filter(value => availableModes.has(value)));
+      const on = !selected.has(mode);
+      if (!on && selected.size <= STEM_MIN) {
         return;
       }
       const modes: StemMode[] = [];
       for (const m of STEM_ORDER) {
-        if (availableModes.has(m) && (m === mode ? on : stemChecked.has(m))) {
+        if (availableModes.has(m) && (m === mode ? on : selected.has(m))) {
           modes.push(m);
         }
       }
@@ -143,6 +148,7 @@ export const createControls = (ctx: Ctx): Page => {
 
   let stemGroup!: HTMLElement;
   let stemTitle!: HTMLHeadingElement;
+  let stemMinimum!: HTMLParagraphElement;
   let connectionNote!: HTMLDivElement;
   let actionGroup!: HTMLElement;
   for (const [i, modeIcon] of (['nc-off', 'nc-transparency', 'nc-adaptive', 'nc-anc'] as const).entries())
@@ -180,7 +186,7 @@ export const createControls = (ctx: Ctx): Page => {
         <div class="wp-stem-panel">
           <div class="wp-stem-heading">
             <div class="wp-gesture-art" ref={diagram} aria-hidden="true" />
-            <p id="stemMinimum" l:text="stem.minimum" />
+            <p id="stemMinimum" role="status" ref={stemMinimum} />
           </div>
           <div
             class="wp-list"
@@ -268,6 +274,8 @@ export const createControls = (ctx: Ctx): Page => {
     for (const m of modes) {
       if (availableModes.has(m)) stemChecked.add(m);
     }
+    setText(stemMinimum, t(locked || stemChecked.size > STEM_MIN ? 'stem.minimum' :
+      availableModes.size <= STEM_MIN ? 'controls.stemBothRequired' : 'controls.stemAddFirst'));
     stem.lock(locked);
     setAttr(stemList, 'data-offline', locked ? 'true' : null);
     for (const [index, { value }] of stemItems.entries()) {
@@ -310,6 +318,8 @@ export const createControls = (ctx: Ctx): Page => {
       setAttr(image, 'src', poster || null);
       image.alt = '';
       diagram.replaceChildren(image);
+      setAttr(diagram, 'data-contact', !poster || d.art === 'max' ? null :
+        poster.includes('pro3-right') ? 'pro3' : 'stem');
     }
     const hasPress = caps.has('pressSpeed');
     const hasHold = caps.has('holdDuration');

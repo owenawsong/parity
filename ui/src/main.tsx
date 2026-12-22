@@ -1,11 +1,14 @@
 import { sidebarPages, orderedPages } from './sidebar';
+import { revealSetting } from './components/revealSetting';
 import { applyCommon } from './common';
 import { createOverlayScroll } from './components/scrollbar';
+import { createNavigationHints } from './components/navigationHints';
 import { createToast } from './components/toast';
+import { createQuickCustomizer } from './components/trayFeatures';
 import { createSettingsSearch, type SearchTarget } from './components/settingsSearch';
 import { createAnnouncer, createFrame, setAttr, setHidden, setText } from './dom';
 import { isPairside, listen, post } from './host';
-import { bindAttr, t, type LabelKey } from './i18n';
+import { t, type LabelKey } from './i18n';
 import { Glyph, Icon, type IconName } from './icons';
 import { createCaseFinder } from './pages/caseFinder';
 import { createAudioMotion } from './pages/audioMotion';
@@ -37,7 +40,7 @@ type Route = {
   title: LabelKey | null;
   parent: PageName | null;
 };
-type Built = { page: Page; renders: [Section, () => void][] };
+type Built = { page: Page; renders: [() => void, Section[]][] };
 
 const ROUTES: Record<PageName, Route> = {
   firstRun: { create: createFirstRun, title: null, parent: null },
@@ -70,7 +73,7 @@ const ROUTES: Record<PageName, Route> = {
   micSetup: { create: createMicSetup, title: 'nav.microphone', parent: 'home' },
   mixer: { create: createMixer, title: 'mixer.title', parent: 'advanced' },
   hotkeys: { create: createHotkeys, title: 'hotkeys.title', parent: 'controls' },
-  legal: { create: createLegal, title: 'legal.title', parent: 'windows' },
+  legal: { create: createLegal, title: isPairside ? 'about.title' : 'legal.title', parent: 'windows' },
 };
 
 const built = new Map<PageName, Built>();
@@ -148,6 +151,7 @@ const back = (): void => {
 let titlebar!: HTMLDivElement;
 let compactBar!: HTMLDivElement;
 let expandBtn!: HTMLButtonElement;
+let customizeBtn!: HTMLButtonElement;
 let compactBtn!: HTMLButtonElement;
 let fitted = 0;
 let backBtn!: HTMLButtonElement;
@@ -181,10 +185,16 @@ const destinations: { page: Destination; label: LabelKey; icon: IconName }[] = [
 ];
 let fromNavigation = false;
 let pendingSearch: SearchTarget | null = null;
+let stopReveal: (() => void) | undefined;
 let searchButton!: HTMLButtonElement;
 const finder = createSettingsSearch(target => {
+  if (target.page === shown && !target.anchor) {
+    body.scrollTo({ top: 0, behavior: quietMotion.matches || store.reduceMotion ? 'instant' : 'smooth' });
+    (detailHeading.isConnected ? detailHeading : body).focus({ preventScroll: true });
+    return;
+  }
   ctx.go(target.page, target.anchor);
-});
+}, () => ctx.update('nc'));
 const openSearch = () => {
   if (canSearch()) finder.open();
 };
@@ -192,7 +202,10 @@ const destinationButtons = destinations.map(({ page, label, icon }) => {
   let plate!: HTMLSpanElement;
   const button = (
     <button type="button" class="wp-destination" l:aria-label={label} onclick={() => {
-      if (page === requested) return;
+      if (page === requested) {
+        if (page === shown) body.scrollTo({ top: 0, behavior: quietMotion.matches || store.reduceMotion ? 'instant' : 'smooth' });
+        return;
+      }
       if (page === shown) {
         // The user returned before the pending navigation's animation frame.
         requested = page;
@@ -211,14 +224,14 @@ const destinationButtons = destinations.map(({ page, label, icon }) => {
       <span class="wp-destination__label" l:text={label} />
     </button>
   ) as HTMLButtonElement;
-  bindAttr(button, 'title', label);
-  if (page === 'micSetup') button.append(<span class="wp-destination__short" l:text="nav.micShort" />);
   button.dataset.destination = page;
   return { page, button, plate };
 });
 const navigation = (
   <nav class="wp-destinations" hidden l:aria-label="nav.workspace" />
 ) as HTMLElement;
+const hints = createNavigationHints(navigation);
+for (const { button } of destinationButtons) hints.attach(button);
 const isWorkspace = (): boolean => isPairside && (OWNER_PREVIEW || !!current() || !!shown && appPages.has(shown)) && !store.firstRun &&
   !store.restartPending && !store.adapterUnsupported;
 const canSearch = (): boolean => (isWorkspace() || isPairside && shown === 'empty') &&
@@ -240,14 +253,34 @@ let activeDestination: HTMLButtonElement | null = null;
 let navAnimation: Animation | undefined;
 let activePlate: HTMLElement | undefined;
 const quietMotion = matchMedia('(prefers-reduced-motion: reduce)');
-quietMotion.addEventListener('change', () => { if (quietMotion.matches) navAnimation?.cancel(); });
+const arriving = new Set<Animation>();
+const stopArrival = () => {
+  for (const animation of arriving) animation.cancel();
+  arriving.clear();
+};
+quietMotion.addEventListener('change', () => { if (quietMotion.matches) { navAnimation?.cancel(); stopArrival(); } });
+const showArrival = (page: HTMLElement, heading: HTMLElement | null, depth: number) => {
+  if (quietMotion.matches || store.reduceMotion || !store.windowVisible ||
+      document.documentElement.dataset.presentation === 'tray') return;
+  // Never snapshot or retain the previous media surface. Keep the first
+  // frame readable and move title and content together on the same clock.
+  const from = depth ? `translateX(${depth * (document.documentElement.dir === 'rtl' ? -10 : 10)}px)` : 'translateY(5px)';
+  for (const node of [heading, page]) {
+    if (!node) continue;
+    const motion = node.animate([{ opacity: depth ? .58 : .74, transform: from }, { opacity: 1, transform: 'none' }],
+      { duration: depth ? 210 : 185, easing: 'cubic-bezier(.18,.76,.26,1)' });
+    arriving.add(motion);
+    motion.onfinish = motion.oncancel = () => { arriving.delete(motion); };
+  }
+};
 const renderNavigation = (): void => {
   const device = current();
   setHidden(navigation, !isWorkspace() || !shown);
   setHidden(searchButton, !canSearch());
   if (!canSearch() && finder.dialog.open) finder.dialog.close();
-  searchButton.title = t('search.title') + ' (Ctrl+K)';
+  setAttr(searchButton, 'title', t('search.title') + ' (Ctrl+K)');
   if (navigation.hidden) {
+    hints.hide();
     navAnimation?.cancel();
     activeDestination = null;
     activePlate = undefined;
@@ -264,25 +297,44 @@ const renderNavigation = (): void => {
       if (destination) navigation.append(destination.button);
     }
   }
-  for (const { page, button, plate } of destinationButtons) {
+  const next = destinationButtons.find(item => item.page === selected);
+  const changingDestination = !!next && next.button !== activeDestination;
+  // Read the visible position before changing selection, including during a rapid reversal.
+  const previous = changingDestination && !quietMotion.matches && !store.reduceMotion && activePlate?.checkVisibility()
+    ? activePlate.getBoundingClientRect() : null;
+  for (const { page, button } of destinationButtons) {
     const supported = page === 'home' || page === 'windows' || page === 'ownerPreview' ||
       (!!device && (page !== 'pulse' || device.capSet.has('heartRate') || selected === 'pulse'));
     setHidden(button, !supported);
     setAttr(button, 'aria-current', selected === page ? (shown === page ? 'page' : 'location') : null);
-    if (page === selected && activeDestination !== button) {
-      const prev = !quietMotion.matches && activePlate?.checkVisibility() ? activePlate.getBoundingClientRect() : null;
-      navAnimation?.cancel();
-      if (prev && plate.checkVisibility()) {
-        const next = plate.getBoundingClientRect();
-        const dx = prev.left - next.left;
-        const dy = prev.top - next.top;
-        navAnimation = plate.animate(Math.hypot(dx, dy) < 145
-          ? [{ transform: `translate(${dx}px, ${dy}px)` }, { transform: 'none' }]
-          : [{ opacity: .25 }, { opacity: 1 }], { duration: 185, easing: 'cubic-bezier(.2,.75,.2,1)' });
+  }
+  let shortcut = 0;
+  for (const button of Array.from(navigation.children) as HTMLButtonElement[]) {
+    if (button.hidden) continue;
+    const n = ++shortcut;
+    const key = button.dataset.destination === 'windows' ? ',' : String(n);
+    setAttr(button, 'aria-keyshortcuts', 'Control+' + key);
+  }
+  if (next && changingDestination) {
+    navAnimation?.cancel();
+    if (previous && next.plate.checkVisibility()) {
+      const target = next.plate.getBoundingClientRect();
+      const dx = previous.left + (previous.width - target.width) / 2 - target.left;
+      const dy = previous.top + (previous.height - target.height) / 2 - target.top;
+      const travel = Math.hypot(dx, dy);
+      if (travel > 1 && travel < 170 && target.width > 0 && previous.width > 0) {
+        const scale = previous.width / target.width;
+        navAnimation = next.plate.animate([
+          { transform: `translate(${dx}px, ${dy}px) scaleX(${scale})` },
+          { transform: 'none' },
+        ], { duration: Math.min(235, 158 + travel * .5), easing: 'cubic-bezier(.22,.82,.22,1)' });
+      } else if (travel >= 170) {
+        navAnimation = next.plate.animate([{ opacity: .45, transform: 'scale(.96)' }, {opacity: 1, transform: 'none'}],
+          { duration: 160, easing: 'ease-out' });
       }
-      activeDestination = button;
-      activePlate = plate;
     }
+    activeDestination = next.button;
+    activePlate = next.plate;
   }
 };
 const shell = (
@@ -309,7 +361,7 @@ const shell = (
         <Icon name="chevron-left" />
         <span class="wp-back__label" ref={backLabel} l:text="common.back" />
       </button>
-      <span class="wp-titlebar__title" hidden ref={pageTitle} />
+      <span class="wp-titlebar__title" aria-hidden={isPairside ? 'true' : undefined} hidden ref={pageTitle} />
       <div class="wp-titlebar__app" ref={appTitle}>
         {isPairside
           ? <Glyph name="parity" class="wp-brand" />
@@ -317,8 +369,6 @@ const shell = (
         <span class="t-caption-strong" l:text="app.name" />
       </div>
       <div class="wp-titlebar__caps">
-        <button type="button" class="wp-iconbtn wp-title-search" l:aria-label="search.title" aria-keyshortcuts="Control+K"
-          hidden ref={searchButton} onmousedown={noDrag} onclick={openSearch}><Icon name="search" /></button>
         <button
           type="button"
           class="wp-iconbtn"
@@ -330,6 +380,8 @@ const shell = (
         >
           <Icon name="compact" />
         </button>
+        <button type="button" class="wp-iconbtn wp-title-search" l:aria-label="search.title" aria-keyshortcuts="Control+K"
+          hidden ref={searchButton} onmousedown={noDrag} onclick={openSearch}><Icon name="search" /></button>
         <button
           type="button"
           class="wp-iconbtn"
@@ -356,6 +408,13 @@ const shell = (
     </div>
     <div class="wp-quickbar" hidden ref={compactBar}>
       <span class="wp-quickbar__label" l:text="window.quickControls" />
+      <button type="button" class="wp-iconbtn" l:aria-label="quick.customize" aria-expanded="false"
+        ref={customizeBtn} onclick={() => {
+          if (shown === 'home') quickCustomizer.toggle(pageOf('home').page.el);
+          else ctx.go('appearance', 'quickControls');
+        }}>
+        <Icon name="adjustments" />
+      </button>
       <button type="button" class="wp-iconbtn" l:aria-label="window.fullView"
         ref={expandBtn} onclick={() => post({ type: 'openFullWindow' })}>
         <Icon name="external" />
@@ -374,7 +433,14 @@ const shell = (
   </div>
 );
 document.body.append(shell);
+const quickCustomizer = createQuickCustomizer(ctx, customizeBtn, () => {
+  const sections = pageOf('home').page.sections;
+  sections.features?.();
+  sections.nowPlaying?.();
+  sections.nc?.();
+});
 shell.append(finder.dialog);
+shell.append(hints.panel);
 shell.append(createOverlayScroll(body));
 const announcer = createAnnouncer(announce);
 let contentBack!: HTMLButtonElement;
@@ -389,9 +455,34 @@ const detailHeading = document.createElement('h1');
 contentHeader.append(detailHeading);
 detailHeading.className = 'wp-detail-heading';
 detailHeading.tabIndex = -1;
-const headingVisibility = new IntersectionObserver(([entry]) => {
-  if (entry.target === detailHeading && detailHeading.isConnected) {
-    titlebar.classList.toggle('wp-titlebar--scrolled', !entry.isIntersecting);
+const narrowStrip = matchMedia('(max-width: 459px)');
+// Move the page name and Back action to the drag bar once the heading leaves
+// the pane. The narrow icon strip always needs a visible page name.
+const syncTitleContext = () => {
+  const hasTitle = !!shown && !!ROUTES[shown].title;
+  const primary = isWorkspace() && !!shown && destinationOf(shown) === shown;
+  const inStrip = isPairside && hasTitle && narrowStrip.matches && primary && !!contentBack.hidden;
+  contentHeader.classList.toggle('wp-sr', inStrip);
+  const context = isPairside && hasTitle && (titlebar.classList.contains('wp-titlebar--scrolled') || inStrip);
+  titlebar.classList.toggle('wp-titlebar--context', context);
+  const pinnedFocus = document.activeElement === backBtn;
+  setHidden(backBtn, isPairside ? !context || !!contentBack.hidden : !hasTitle || primary);
+  // Keep exactly one Back control in the tab order and accessibility tree.
+  const floatingBack = context && !contentBack.hidden;
+  if (floatingBack && document.activeElement === contentBack) backBtn.focus({ preventScroll: true });
+  if (pinnedFocus && !floatingBack && !contentBack.hidden && contentBack.isConnected)
+    contentBack.focus({ preventScroll: true });
+  if (contentBack.tabIndex !== (floatingBack ? -1 : 0)) contentBack.tabIndex = floatingBack ? -1 : 0;
+  setAttr(contentBack, 'aria-hidden', floatingBack ? 'true' : null);
+  setHidden(pageTitle, isPairside ? !context : !hasTitle || primary);
+  setHidden(appTitle, isPairside ? floatingBack : hasTitle && !primary);
+};
+narrowStrip.addEventListener('change', syncTitleContext);
+const headingVisibility = new IntersectionObserver(entries => {
+  const entry = entries.at(-1);
+  if (entry?.target === contentHeader && contentHeader.isConnected) {
+    titlebar.classList.toggle('wp-titlebar--scrolled', !entry.isIntersecting && body.scrollTop > 0);
+    syncTitleContext();
   }
 }, { root: body });
 
@@ -399,10 +490,16 @@ const pageOf = (name: PageName): Built => {
   let b = built.get(name);
   if (!b) {
     const page = ROUTES[name].create(ctx);
-    b = {
-      page,
-      renders: Object.entries(page.sections) as [Section, () => void][],
-    };
+    // One device message can dirty several sections that share a painter.
+    // Group once at construction rather than allocating sets on every tick.
+    const groups = new Map<() => void, Section[]>();
+    for (const key of Object.keys(page.sections) as Section[]) {
+      const draw = page.sections[key]!;
+      const keys = groups.get(draw);
+      if (keys) keys.push(key);
+      else groups.set(draw, [key]);
+    }
+    b = { page, renders: [...groups] };
     built.set(name, b);
   }
 
@@ -412,13 +509,12 @@ const pageOf = (name: PageName): Built => {
 const renderTitle = (): void => {
   const key = shown ? ROUTES[shown].title : null;
   const primary = isWorkspace() && !!shown && destinationOf(shown) === shown;
-  setHidden(backBtn, isPairside || !key || primary);
-  setHidden(pageTitle, isPairside || !key || primary);
-  setHidden(appTitle, !isPairside && !!key && !primary);
   setHidden(contentBack, !key || (primary && !returnPoint()));
+  syncTitleContext();
   setHidden(compactBtn, !isPairside || shown !== 'home');
-  compactBtn.title = t('window.quickControls');
-  expandBtn.title = t('window.fullView');
+  setAttr(compactBtn, 'title', t('window.quickControls'));
+  setAttr(expandBtn, 'title', t('window.fullView'));
+  setAttr(customizeBtn, 'title', t('quick.customize'));
   if (key) {
     setText(pageTitle, t(key));
     setText(detailHeading, t(key));
@@ -426,8 +522,10 @@ const renderTitle = (): void => {
     const parentTitle = parent === 'home' ? 'nav.overview' : parent === 'empty' ? 'pair.welcome' : parent && ROUTES[parent].title;
     setText(backLabel, t(parentTitle || 'common.back'));
     const backTitle = parentTitle ? t('navigation.backTo', { page: t(parentTitle) }) : t('common.back');
-    contentBack.title = backTitle;
+    setAttr(contentBack, 'title', backTitle);
     setAttr(contentBack, 'aria-label', backTitle);
+    setAttr(backBtn, 'aria-label', backTitle);
+    setAttr(backBtn, 'title', backTitle);
   }
 };
 
@@ -486,12 +584,14 @@ const renderPage = (): void => {
     requested = 'home';
   }
   if (top === shown) {
+    renderNavigation();
     fromNavigation = false;
     navDir = 0;
     pendingOrigin = returning = null;
     return;
   }
   const left = shown;
+  if (left === 'home') quickCustomizer.close(false);
   const origin = pendingOrigin;
   const restore = returning;
   pendingOrigin = returning = null;
@@ -501,42 +601,45 @@ const renderPage = (): void => {
     if (returnTrail.length > 16) returnTrail.shift();
   }
   // Not only Back leaves a page: it is also replaced when the app state changes (no devices, restart needed).
+  const outgoingScroll = left ? body.scrollTop : 0;
   if (left) {
     if (pairingPage) pairingStarted = null;
-    scrollPositions.set(left, body.scrollTop);
+    scrollPositions.set(left, outgoingScroll);
     built.get(left)?.page.leave?.();
   }
   const b = pageOf(top);
   const el = b.page.el;
-  el.classList.remove('wp-page-enter', 'wp-page-back', 'wp-workspace-enter');
-  detailHeading.getAnimations().forEach(animation => animation.cancel());
-  if (left && fromNavigation) {
-    el.classList.add('wp-workspace-enter');
-  } else if (left && navDir) {
-    el.classList.add(navDir > 0 ? 'wp-page-enter' : 'wp-page-back');
-  }
+  // Sample the moving selection and its destination while the old pane
+  // still has a settled layout. Measuring the rail after replacing content
+  // synchronously lays out the whole incoming page inside the click.
+  shown = top;
+  renderNavigation();
+  stopArrival();
+  stopReveal?.();
+  stopReveal = undefined;
   headingVisibility.disconnect();
   titlebar.classList.remove('wp-titlebar--scrolled');
   const detail = isPairside && !!ROUTES[top].title;
   body.replaceChildren(...(detail ? [contentHeader, el] : [el]));
-  if (detail) {
-    headingVisibility.observe(detailHeading);
-    if (left && (navDir || fromNavigation) && !quietMotion.matches) {
-      detailHeading.animate([{ opacity: .92, transform: 'translateY(2px)' }, { opacity: 1, transform: 'none' }],
-        { duration: 155, easing: 'cubic-bezier(.2,.7,.2,1)' });
-    }
-  }
-  body.scrollTop = 0;
-  shown = top;
+  body.dataset.page = top;
+  if (detail) headingVisibility.observe(contentHeader);
   b.page.enter?.();
   observeCompact();
   renderTitle();
-  for (const [section, run] of b.renders) {
-    run();
-    dirty.delete(section);
+  b.page.renderAll?.();
+  for (const [run, sections] of b.renders) {
+    if (!b.page.renderAll) run();
+    for (const key of sections) dirty.delete(key);
   }
+  // Writing scrollTop straight after mounting forces layout with every
+  // optional control visible, then again when the first render hides them.
+  // Restore only after painting the destination and before moving focus.
+  if (!fromNavigation && navDir >= 0 && outgoingScroll) body.scrollTop = 0;
   if (fromNavigation) {
-    body.scrollTop = scrollPositions.get(top) ?? 0;
+    const target = scrollPositions.get(top) ?? 0;
+    if (outgoingScroll || target) body.scrollTop = target;
+  } else if (left === 'firstRun' && !navDir) {
+    (b.page.initialFocus ?? body).focus({ preventScroll: true });
   } else if (pairingPage && top === 'home' && store.newPair) {
     body.focus({ preventScroll: true });
   } else if (navDir > 0 && ROUTES[top].title) {
@@ -555,26 +658,21 @@ const renderPage = (): void => {
       destinationButtons.find(({ page }) => page === destinationOf(top))?.button;
     (trigger?.checkVisibility() ? trigger : isWorkspace() ? navButton : body)?.focus({ preventScroll: true });
   }
+  if (left && (navDir || fromNavigation)) showArrival(el, detail ? contentHeader : null, fromNavigation ? 0 : navDir);
   fromNavigation = false;
   navDir = 0;
 };
 
-// The welcome page asks for a window height that shows all of it: titlebar, body padding and its centred box's
-// content (the box itself stretches to the window, so its children are measured).
+// The welcome card is a vertical stack, a side-by-side grid or a compact
+// grid depending on the available space. Its children need not generate
+// their own layout boxes (display: contents) or share the same row.
 const fitFirstRun = (page: HTMLElement): void => {
   const box = page.firstElementChild as HTMLElement;
-  const top = (box.firstElementChild as HTMLElement).getBoundingClientRect()
-    .top;
-  const bottom = (box.lastElementChild as HTMLElement).getBoundingClientRect()
-    .bottom;
   const bodyStyle = getComputedStyle(body);
-  const boxStyle = getComputedStyle(box);
   const height = Math.ceil(
     titlebar.offsetHeight +
       parseFloat(bodyStyle.paddingTop) +
-      parseFloat(boxStyle.paddingTop) +
-      (bottom - top) +
-      parseFloat(boxStyle.paddingBottom) +
+      Math.max(box.getBoundingClientRect().height, box.scrollHeight) +
       parseFloat(bodyStyle.paddingBottom),
   );
   if (height !== fitted) {
@@ -604,6 +702,8 @@ const render = (): void => {
   const updateNavigation = dirty.has('page') || dirty.has('menu') || dirty.has('langs') || dirty.has('firstRun');
   if (dirty.has('page')) {
     renderPage();
+  } else if (updateNavigation) {
+    renderNavigation();
   }
   if (dirty.has('title')) {
     renderTitle();
@@ -617,42 +717,33 @@ const render = (): void => {
       shown === 'unsupported' ||
       shown === 'language')
   ) {
-    for (const [section, run] of pageOf(shown).renders) {
-      if (dirty.has(section)) {
+    for (const [run, sections] of pageOf(shown).renders) {
+      for (const section of sections) {
+        if (!dirty.has(section)) continue;
         run();
+        break;
       }
     }
   }
-  if (updateNavigation) renderNavigation();
-  if (updateNavigation || dirty.has('features') || dirty.has('mic') || dirty.has('windows')) finder.refresh();
-  if (pendingSearch) {
+  if (updateNavigation || dirty.has('features') || dirty.has('mic') || dirty.has('windows') || dirty.has('update') ||
+      dirty.has('nc') || dirty.has('nowPlaying')) finder.refresh();
+  // A tray click can render the destination before WebView2 has expanded.
+  // Wait for the full window or its resize will reset the anchor to the top.
+  if (pendingSearch && document.documentElement.dataset.presentation !== 'tray') {
     const { page, anchor } = pendingSearch;
     pendingSearch = null;
     if (shown === page) {
       const target = anchor && pageOf(page).page.anchors?.[anchor];
       if (target && !target.closest('[hidden]')) {
-        for (let parent: HTMLElement | null = target; parent; parent = parent.parentElement) {
-          if (parent instanceof HTMLDetailsElement && !parent.open) {
-            const section = parent;
-            section.classList.add('wp-jump-open');
-            section.open = true;
-            requestAnimationFrame(() => requestAnimationFrame(() => section.classList.remove('wp-jump-open')));
-          }
-        }
-        const summary = target instanceof HTMLDetailsElement ? target.firstElementChild : null;
-        const focusTarget = summary instanceof HTMLElement && summary.localName === 'summary' ? summary : target;
-        if (focusTarget.tabIndex < 0) focusTarget.tabIndex = -1;
-        focusTarget.focus({ preventScroll: true });
-        target.scrollIntoView({ block: 'nearest', behavior: quietMotion.matches ? 'instant' : 'smooth' });
-        if (!matchMedia('(prefers-reduced-motion: reduce)').matches)
-          target.animate([{ outline: '2px solid var(--accent-text)', outlineOffset: '2px' },
-            { outline: '2px solid transparent', outlineOffset: '2px' }], { duration: 700 });
+        stopReveal?.();
+        stopReveal = revealSetting(body, pageOf(page).page.el, target, store.reduceMotion || quietMotion.matches);
       } else if (detailHeading.isConnected) {
         body.scrollTop = 0;
         detailHeading.focus({ preventScroll: true });
       }
     }
   }
+  quickCustomizer.render();
   dirty.clear();
   if (shown === 'firstRun') {
     fitFirstRun(pageOf('firstRun').page.el);
@@ -664,9 +755,10 @@ const onMessage = (msg: HostToMain): void => {
     const previous = document.documentElement.dataset.presentation;
     const focusWasExpand = document.activeElement === expandBtn;
     const focusWasCompact = document.activeElement === compactBtn;
+    const focusWasCustomizer = msg.mode !== 'tray' && quickCustomizer.close(false);
     document.documentElement.dataset.presentation = msg.mode;
     setHidden(compactBar, msg.mode !== 'tray');
-    if (previous === 'tray' && msg.mode === 'full' && focusWasExpand) {
+    if (previous === 'tray' && msg.mode === 'full' && (focusWasExpand || focusWasCustomizer)) {
       compactBtn.focus({ preventScroll: true });
     } else if (msg.mode === 'tray' && focusWasCompact) {
       expandBtn.focus({ preventScroll: true });
@@ -679,24 +771,57 @@ const onMessage = (msg: HostToMain): void => {
     }
     if (msg.mode === 'tray' && requested !== 'home') {
       requested = 'home';
+      pendingSearch = pendingOrigin = returning = null;
+      returnTrail.length = 0;
       navDir = 0;
       ctx.update('page');
+      expandBtn.focus({ preventScroll: true });
     }
     return;
   }
   applyCommon(msg, onMessage);
   apply(msg);
+  if (msg.type === 'init' || msg.type === 'prefs' && msg.reduceMotion !== undefined) {
+    if (store.reduceMotion) {
+      stopArrival();
+      navAnimation?.cancel();
+    }
+    document.documentElement.toggleAttribute('data-reduce-motion', store.reduceMotion);
+  }
+  if (msg.type === 'visibility' && !msg.visible) {
+    stopArrival();
+    navAnimation?.cancel();
+    quickCustomizer.close(false);
+    hints.hide();
+  }
   if (dirty.size || store.toast || store.announce || store.relabel) schedule();
 };
 listen<HostToMain>(onMessage);
 
 document.addEventListener('keydown', (e) => {
   if (finder.dialog.open) return;
+  if (!e.defaultPrevented && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey &&
+      e.key === ',' && !compactBar.hidden && shown === 'home') {
+    e.preventDefault();
+    quickCustomizer.close();
+    ctx.go('appearance', 'quickControls');
+    return;
+  }
+  if (e.ctrlKey && !e.shiftKey && !e.altKey && !e.metaKey && !e.defaultPrevented &&
+      !navigation.hidden && canSearch() && /^[1-9,]$/.test(e.key)) {
+    const pages = (Array.from(navigation.children) as HTMLButtonElement[]).filter(item => !item.hidden);
+    const button = e.key === ',' ? pages.find(item => item.dataset.destination === 'windows') : pages[Number(e.key)-1];
+    if (button) { e.preventDefault(); button.click(); return; }
+  }
   // A customizable select's option receives keyboard events inside its open picker.
   // Let the browser close that layer before Escape navigates away from the page.
   if (e.key === 'Escape' && e.target instanceof Element &&
       (e.target instanceof HTMLOptionElement ||
         (CSS.supports('selector(:open)') && e.target.closest('select')?.matches(':open')))) return;
+  if (e.key === 'Escape' && !e.defaultPrevented && quickCustomizer.close()) {
+    e.preventDefault();
+    return;
+  }
   if (e.ctrlKey && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'k' && !e.defaultPrevented && canSearch()) {
     e.preventDefault();
     openSearch();

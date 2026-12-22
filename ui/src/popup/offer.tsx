@@ -1,6 +1,6 @@
-import { setAttr, setHidden, setText } from '../dom';
+import { readCssTimeMs, setAttr, setHidden, setText } from '../dom';
 import { t } from '../i18n';
-import { Icon } from '../icons';
+import { Icon, Spinner } from '../icons';
 import { deviceArtwork, finishArtworkKey } from '../hardwareArt';
 import type { Offer } from '../protocol';
 import { createPopupBatteries } from './batteries';
@@ -23,16 +23,18 @@ const SECONDARY_COPY = {
 } as const;
 
 export const createOfferView = (o: {
-  onConnect: () => void;
-  onSecondary: () => void;
+  onConnect: (id: Offer['id'], state: Offer['state']) => void;
+  onSecondary: (id: Offer['id'], state: Offer['state']) => void;
 }): OfferView => {
   let name!: HTMLHeadingElement;
   let actionStatus!: HTMLParagraphElement;
   let subtitle!: HTMLSpanElement;
   let success!: HTMLSpanElement;
+  let spinner!: HTMLSpanElement;
   let failure!: HTMLDivElement;
   let connect!: HTMLButtonElement;
   let secondary!: HTMLButtonElement;
+  let artwork!: HTMLDivElement;
   let art: Element = document.createElement('div');
   let artModel = '';
   let stillCase: HTMLImageElement | undefined;
@@ -40,12 +42,9 @@ export const createOfferView = (o: {
   let previousState: Offer['state'] | null = null;
   let previousDevice: Offer['id'] | null = null;
   let incoming: Animation | undefined;
-  let outgoing: HTMLElement | undefined;
   const clearActionMotion = () => {
     incoming?.cancel();
     incoming = undefined;
-    outgoing?.remove();
-    outgoing = undefined;
   };
   reducedMotion.addEventListener('change', () => {
     if (reducedMotion.matches) {
@@ -54,13 +53,27 @@ export const createOfferView = (o: {
   });
   const motion = createPopupMotion();
   const batteries = createPopupBatteries();
+  const guard = (button: HTMLButtonElement, action: (id: Offer['id'], state: Offer['state']) => void) => {
+    let pressed: string | null | undefined;
+    const key = () => previousDevice && previousState ? `${previousDevice}/${previousState}` : null;
+    button.addEventListener('pointerdown', () => { pressed = key(); });
+    button.addEventListener('pointercancel', () => { pressed = undefined; });
+    button.addEventListener('keydown', event => {
+      if (!event.repeat && (event.key === 'Enter' || event.key === ' ')) pressed = key();
+    });
+    button.addEventListener('click', () => {
+      const origin = pressed === undefined ? key() : pressed;
+      pressed = undefined;
+      if (origin && origin === key() && previousDevice && previousState && !button.hidden) action(previousDevice, previousState);
+    });
+  };
   const el = (
     <div class="wp-popup__view wp-popup__offer">
       <div class="wp-popup__id wp-popup__offer-id">
         <h2 class="wp-popup__name" ref={name} />
       </div>
       <div class="wp-popup__device">
-        <div class="wp-popup__artwork">
+        <div class="wp-popup__artwork" ref={artwork}>
           {art}
         </div>
         <div class="wp-popup__reading-slot">{batteries.el}</div>
@@ -72,6 +85,7 @@ export const createOfferView = (o: {
       </div>
       <div class="wp-popup__actions wp-popup__actions--offer">
         <p class="wp-popup__action-status" role="status" hidden ref={actionStatus}>
+          <span class="wp-popup__progress" ref={spinner} hidden aria-hidden="true"><Spinner /></span>
           <span class="wp-popup__done" aria-hidden="true" hidden ref={success}><Icon name="check" /></span>
           <span ref={subtitle} />
         </p>
@@ -79,17 +93,17 @@ export const createOfferView = (o: {
           type="button"
           class="wp-btn wp-btn--primary wp-btn--lg wp-btn--block"
           ref={connect}
-          onclick={o.onConnect}
         />
         <button
           type="button"
           class="wp-btn wp-btn--subtle wp-btn--block"
           ref={secondary}
-          onclick={o.onSecondary}
         />
       </div>
     </div>
   ) as HTMLDivElement;
+  guard(connect, o.onConnect);
+  guard(secondary, o.onSecondary);
 
   return {
     el,
@@ -109,18 +123,13 @@ export const createOfferView = (o: {
       if (changing) clearActionMotion();
       const showConnect = state === 'offer' || failed;
       const connecting = state === 'connecting' || state === 'autoConnecting';
-      if (animate) {
-        outgoing = (connect.hidden ? actionStatus : connect).cloneNode(true) as HTMLElement;
-        outgoing.inert = true;
-        outgoing.setAttribute('aria-hidden', 'true');
-        outgoing.classList.add('wp-popup__action-ghost');
-      }
       const key = finishArtworkKey(offer.model ?? '', finish);
       const model = bundledOnly ? null : motion?.forModel(key) ?? null;
       const rotating = model ? motion : null;
       const pro3 = offer.model === 'AirPods Pro 3';
       const hardware = deviceArtwork(offer, bundledOnly, finish);
       const nextModel = rotating ? 'motion' : hardware.headphone ?? hardware.left ?? '';
+      setHidden(artwork, !nextModel);
       if (nextModel !== artModel) {
         artModel = nextModel;
         stillCase = undefined;
@@ -132,7 +141,7 @@ export const createOfferView = (o: {
           image.src = hardware.headphone;
           image.className = 'wp-popup__art wp-popup__art--headphone';
           next = image;
-        } else {
+        } else if (hardware.left && hardware.right) {
           const left = new Image();
           setAttr(left, 'src', hardware.left ?? null);
           left.alt = '';
@@ -148,6 +157,8 @@ export const createOfferView = (o: {
               {stillCase}
             </div>
           );
+        } else {
+          next = document.createElement('div');
         }
         art.replaceWith(next);
         art = next;
@@ -162,6 +173,7 @@ export const createOfferView = (o: {
       setAttr(art, 'aria-hidden', rotating ? 'true' : null);
       setHidden(failure, !failed);
       setHidden(success, state !== 'connected');
+      setHidden(spinner, !connecting);
       setHidden(actionStatus, showConnect);
       const modelLabel = offer.model?.trim() ?? '';
       const deviceName = offer.name.trim() || modelLabel || t('home.yourAirPods');
@@ -175,19 +187,11 @@ export const createOfferView = (o: {
       setHidden(connect, !showConnect);
       setText(connect, t(failed ? 'popup.tryAgain' : 'popup.connect'));
       setText(secondary, t(SECONDARY_COPY[state]));
-      if (outgoing && !outgoing.isConnected) {
-        const ghost = outgoing;
-        connect.parentElement?.append(ghost);
-        ghost.animate([{ opacity: 1 }, { opacity: 0, transform: 'translateY(-3px)' }], {
-          duration: 125, easing: 'ease-out',
-        }).onfinish = () => {
-          ghost.remove();
-          if (outgoing === ghost) outgoing = undefined;
-        };
+      if (animate) {
         incoming = (showConnect ? connect : actionStatus).animate([
-          { opacity: 0, transform: 'translateY(5px)' },
+          { opacity: .55, transform: 'translateY(2px)' },
           { opacity: 1, transform: 'none' },
-        ], { duration: 210, delay: 35, fill: 'backwards', easing: 'cubic-bezier(.22,.8,.24,1)' });
+        ], { duration: readCssTimeMs(el, '--dur-base', 180), easing: 'ease-out' });
       }
       if (changing) {
         previousState = state;

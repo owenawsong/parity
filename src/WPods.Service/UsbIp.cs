@@ -288,17 +288,9 @@ internal sealed class UsbIpServer : IDisposable
         }
         try
         {
-            var psi = new ProcessStartInfo(UsbipExe)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-            };
-            foreach (string a in (string[])["-t", Port.ToString(System.Globalization.CultureInfo.InvariantCulture), "attach", "-r", "127.0.0.1", "-b", busId, "--once"])
-            {
-                psi.ArgumentList.Add(a);
-            }
+            FileVersionInfo clientVersion = FileVersionInfo.GetVersionInfo(UsbipExe);
+            var version = new Version(clientVersion.FileMajorPart, clientVersion.FileMinorPart, clientVersion.FileBuildPart, clientVersion.FilePrivatePart);
+            var psi = AttachCommand(Port, busId, version);
             using var p = Process.Start(psi) ?? throw new InvalidOperationException("usbip.exe did not start");
             lock (_lock)
             {
@@ -344,6 +336,28 @@ internal sealed class UsbIpServer : IDisposable
             }
             done.TrySetCanceled(CancellationToken.None);
         }
+    }
+
+    internal static ProcessStartInfo AttachCommand(int port, string busId, Version version)
+    {
+        var psi = new ProcessStartInfo(UsbipExe)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+        };
+        foreach (string a in (string[])["-t", port.ToString(System.Globalization.CultureInfo.InvariantCulture), "attach", "-r", "127.0.0.1", "-b", busId, "--once"])
+        {
+            psi.ArgumentList.Add(a);
+        }
+        // This receive mode copies incoming transfers and is supported starting with usbip-win2 0.9.8.0.
+        if (version >= new Version(0, 9, 8, 0))
+        {
+            psi.ArgumentList.Add("--receive-mode");
+            psi.ArgumentList.Add("low-latency");
+        }
+        return psi;
     }
 
     public void Dispose()

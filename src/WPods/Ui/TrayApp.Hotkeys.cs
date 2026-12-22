@@ -78,7 +78,7 @@ internal sealed partial class TrayApp
             string setting = Hotkeys.SettingOf(group[0]);
             if (setting == "window")
             {
-                ToggleMainFromHotkey();
+                ToggleMainFromHotkey(group[0] == "window.quick");
                 continue;
             }
 #if PAIRSIDE_LIVE
@@ -405,6 +405,9 @@ internal sealed partial class TrayApp
 
     private async Task<Outcome> ConnectionAsync(List<string> group, Action<OsdItem> pending)
     {
+#if PAIRSIDE_LIVE
+        if (group[0] == "connection.playback") return await MovePlaybackHereAsync(pending);
+#endif
         ulong attached = _connections.Session?.Address ?? 0;
         var inFlight = _connecting.Concat(_nearby.Offers
             .Where(o => o.State == OfferState.Connecting).Select(o => o.Address));
@@ -433,15 +436,95 @@ internal sealed partial class TrayApp
         }
     }
 
-    private void ToggleMainFromHotkey()
+    private CancellationTokenSource? _movePlayback = null;
+
+#if PAIRSIDE_LIVE
+    private bool PlaybackSwitchBusy => _connections.Session?.CallAudio == true || _mic.HandsFreeInUse ||
+        _mic.Capturing || _mixer.MonitorSource != null || _micSetupWatch?.Check != null ||
+        _micSetupWatch?.SamplePlayback.IsCompleted == false || _micSetupWatch?.SettingDefault == true;
+
+    private ulong PlaybackShortcutTarget() => ConnectionShortcut.MediaTarget(_connections.Session?.Address ?? 0,
+        _connections.LastUsed, _devices.Select(d => d.Address));
+
+    private async void BringPlaybackFromTray(ulong target)
     {
-        if (_mainShown && _main!.WindowState != FormWindowState.Minimized && Form.ActiveForm == _main)
+        // A menu can stay open through a reconnect. Never substitute another pair.
+        if (_exiting || target == 0 || target != PlaybackShortcutTarget()) return;
+        var result = await MovePlaybackHereAsync(item => ShowOsd([item]), target);
+        if (!_exiting) ShowOsd([result.Item]);
+    }
+
+    // A user gesture only. Do not monitor or imitate a phone, issue transport play,
+    // change the call defaults, or try to connect another pair in the background.
+    private async Task<Outcome> MovePlaybackHereAsync(Action<OsdItem> pending, ulong requested = 0)
+    {
+        ulong address = ConnectionShortcut.MediaTarget(_connections.Session?.Address ?? 0, _connections.LastUsed,
+            _connections.GetDevices().Select(d => d.Address));
+        if (requested != 0 && requested != address) return Fail(Text("app.name"), Text("hotkeys.routeUnchanged"));
+        string title = Find(address)?.Name is { Length: > 0 } name ? name : Text("app.name");
+        if (address == 0) return Fail(title, Text("hotkeys.selectPair"));
+        if (_movePlayback != null || _connecting.Count != 0 || _outputAction == "switching" ||
+            !_connections.DisconnectFinished(address).IsCompleted ||
+            _nearby.Offers.Any(o => o.State is OfferState.Connecting or OfferState.AutoConnecting))
+            return new Outcome(new OsdItem("bluetooth", title, Text("home.switchingOutput"), "pending"), null);
+        using var transfer = new CancellationTokenSource(TimeSpan.FromSeconds(16));
+        _movePlayback = transfer;
+        bool StillWanted() => ConnectionShortcut.CanMovePlayback(address, _connections.Session?.Address ?? 0,
+            PlaybackSwitchBusy, transfer.IsCancellationRequested || _exiting);
+        Outcome Blocked() => Fail(title, Text(transfer.IsCancellationRequested ? "hotkeys.routeUnchanged" : "hotkeys.inCall"));
+        var success = new Outcome(new OsdItem("bluetooth", title, Text("hotkeys.mediaHere"), "on"), null);
+        try
+        {
+            if (!StillWanted()) return Blocked();
+            pending(new OsdItem("bluetooth", title, Text("home.switchingOutput"), "pending"));
+            var original = await Task.Run(() => AudioEndpoints.ReadPlaybackOutput(address), transfer.Token);
+            if (!StillWanted()) return Blocked();
+            if (!ReadyForControls(address))
+            {
+                if (await ConnectCoreAsync(address) is { } failure) return Fail(title, Text("toast." + failure));
+            }
+            if (!StillWanted() || _connections.Session is not { State.Status: SessionStatus.Ready } session ||
+                session.Address != address) return Fail(title, Text("hotkeys.routeUnchanged"));
+            bool Current() => StillWanted() && _connections.Session == session &&
+                session.State.Status == SessionStatus.Ready && _outputAction != "switching";
+            // Windows may publish the new endpoint after the controls become ready.
+            // Retry discovery only. Never repeat a default-device write.
+            for (int n = 0; n < 8 && Current(); n++)
+            {
+                var now = await Task.Run(() => AudioEndpoints.ReadPlaybackOutput(address), transfer.Token);
+                if (!Current()) break;
+                if (now?.OnPair == true) return success;
+                if (now != null && (original?.Id != now.Id || AudioEndpoints.IsSpatialVirtualOutput(now.Name))) break;
+                if (now?.OnPair == false && original != null)
+                {
+                    var change = await Task.Run(() => AudioEndpoints.UsePairPlaybackAsync(address, original.Id,
+                        Current, transfer.Token));
+                    if (change == AudioEndpoints.PlaybackChange.Selected && Current()) return success;
+                    if (change != AudioEndpoints.PlaybackChange.Pending) break;
+                }
+                if (n != 7) await Task.Delay(300, transfer.Token);
+            }
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception error) { Log.Warn("route", $"Media shortcut failed ({error.GetType().Name})"); }
+        finally
+        {
+            _movePlayback = null;
+            _outputRoute?.Refresh();
+        }
+        return Fail(title, Text("hotkeys.routeUnchanged"));
+    }
+#endif
+
+    private void ToggleMainFromHotkey(bool compact)
+    {
+        if (_mainShown && _mainCompact == compact && _main!.WindowState != FormWindowState.Minimized && Form.ActiveForm == _main)
         {
             HideMain();
         }
         else
         {
-            ShowMain();
+            ShowMain(compact);
         }
     }
 

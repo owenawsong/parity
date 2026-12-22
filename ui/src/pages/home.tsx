@@ -1,5 +1,8 @@
 // Device overview, live listening controls, and model-specific tools.
 import { createNowPlaying } from '../components/nowPlaying';
+import { createTrayFeatures } from '../components/trayFeatures';
+import { createTrayVolume } from '../components/trayAudio';
+import { playerBit } from '../quickControls';
 import { playbackNotice, playbackRecovery } from '../components/playbackNotice';
 import { createActivityChart } from '../components/activityChart';
 import { CASE_BROADCAST_FRESH_MS, createBatteries } from '../components/batteryReadings';
@@ -88,6 +91,7 @@ export const createHome = (ctx: Ctx): Page => {
   let hardwareModel!: HTMLSpanElement;
   let keysHint!: HTMLParagraphElement;
   let hintText!: HTMLSpanElement;
+  let bluetoothSettings!: HTMLButtonElement;
   let actions!: HTMLDivElement;
   let action!: HTMLButtonElement;
   const art = new Image();
@@ -129,14 +133,19 @@ export const createHome = (ctx: Ctx): Page => {
   let caseReadingExpiry: number | undefined;
   nearbyLevels.el.classList.add('wp-nearby-levels');
   nearbyLevels.el.hidden = true;
+  const customizingTray = () => el.classList.contains('wp-quick-customizing');
   const nowPlaying = createNowPlaying();
+  const trayFeatures = createTrayFeatures(ctx, () => menu.title.focus({ preventScroll: true }), customizingTray);
+  const trayVolume = createTrayVolume(() => menu.title.focus({ preventScroll: true }), customizingTray);
   const diagnostics = createConnectionDisclosure(
     <button type="button" class="wp-link wp-recovery__report" l:text="diagnostics.report"
       onclick={() => ctx.go('advanced', 'connectionReport')} /> as HTMLButtonElement,
   );
   let recovery!: HTMLElement;
+  let recoveryHint!: HTMLParagraphElement;
   let dashboard!: HTMLDivElement;
   let playerDevice: DeviceId | null = null;
+  let lastPresentation: string | undefined;
   let outputRow!: HTMLDivElement;
   let outputTitle!: HTMLSpanElement;
   let outputName!: HTMLElement;
@@ -149,7 +158,8 @@ export const createHome = (ctx: Ctx): Page => {
   const renderOutput = (): void => {
     const id = current()?.id ?? null;
     const recovery = playbackRecovery(id);
-    const notice = recovery ? null : playbackNotice(outputDevice === id ? outputDevice : null);
+    trayVolume.render();
+    const notice = recovery || !trayVolume.el.hidden ? null : playbackNotice(outputDevice === id ? outputDevice : null);
     if (!notice && !recovery && outputRow.contains(document.activeElement)) {
       (actions.hidden ? menu.title : action).focus({ preventScroll: true });
     }
@@ -183,13 +193,14 @@ export const createHome = (ctx: Ctx): Page => {
     () => (actions.hidden ? menu.title : action).focus({ preventScroll: true }),
   );
   const renderPlayer = () => {
-    const display = playerDevice !== null && current()?.id === playerDevice && !!store.nowPlaying;
+    const display = store.windowVisible && !customizingTray() && playerDevice !== null && current()?.id === playerDevice && !!store.nowPlaying &&
+      (document.documentElement.dataset.presentation === 'tray' ? !!(store.quickControls & playerBit) : !store.hideOverviewPlayer);
     if (!display && !dashboard.hidden) {
       const hadFocus = dashboard.contains(document.activeElement);
       nowPlaying.leave();
       setHidden(dashboard, true);
       if (hadFocus) {
-        const target = actions.hidden ? menu.title : action;
+        const target = menu.title;
         if (target.checkVisibility()) target.focus({ preventScroll: true });
       }
     } else if (display) {
@@ -230,7 +241,7 @@ export const createHome = (ctx: Ctx): Page => {
       },
     ],
     onChange: (mode) => {
-      requestListeningMode(mode);
+      if (!customizingTray()) requestListeningMode(mode);
       renderNc();
     },
   });
@@ -306,6 +317,7 @@ export const createHome = (ctx: Ctx): Page => {
             <span ref={statusText} />
           </span>
         </div>
+        {menu.traySlot}
         <div class="wp-hero__visual" ref={heroVisual}>
           {art}
           {waitingMotion.intro}
@@ -316,6 +328,10 @@ export const createHome = (ctx: Ctx): Page => {
         {nearbyLevels.el}
         <p class="wp-hero__hint" hidden ref={keysHint}>
           <span ref={hintText} />
+          <button type="button" class="wp-link wp-focusable" hidden ref={bluetoothSettings}
+            onclick={() => post({ type: 'openBluetoothSettings' })}>
+            <span l:text="home.bluetoothSettings" /><Icon name="external" />
+          </button>
         </p>
         <div class="wp-hero__actions" ref={actions}>
           <button
@@ -344,8 +360,18 @@ export const createHome = (ctx: Ctx): Page => {
       </section>
 
       <section class="wp-recovery" aria-labelledby="connectionRecoveryTitle" ref={recovery} hidden>
-        <h2 id="connectionRecoveryTitle" l:text="home.controlsFailed" />
-        <p l:text="home.controlsRecovery" />
+        <div class="wp-recovery__intro">
+          <h2 id="connectionRecoveryTitle" l:text="settings.connectionHelp" />
+          <p ref={recoveryHint} />
+          <div class="wp-recovery__links">
+            <button type="button" class="wp-link wp-focusable" onclick={() => post({ type: 'openBluetoothSettings' })}>
+              <Icon name="bluetooth" /><span l:text="home.bluetoothSettings" />
+            </button>
+            <button type="button" class="wp-link wp-focusable" onclick={() => post({ type: 'openSoundSettings' })}>
+              <Icon name="speaker" /><span l:text="home.soundSettings" />
+            </button>
+          </div>
+        </div>
         {diagnostics.el}
       </section>
 
@@ -376,6 +402,7 @@ export const createHome = (ctx: Ctx): Page => {
             <section class="wp-group wp-home__listening" ref={ncGroup}>
               <div class="wp-listening-heading">
                 <h2 class="wp-group__title"><span l:text="nc.title" />{ncBusy.spin}</h2>
+                {balance.feedback}
                 {ncHelp}
               </div>
               <div class="wp-list">
@@ -385,12 +412,14 @@ export const createHome = (ctx: Ctx): Page => {
                 </div>
               </div>
             </section>
+            {trayFeatures.el}
           </div>
         </div>
       </div>
       <div class="wp-overview-dashboard" ref={dashboard} hidden>
         {nowPlaying.el}
       </div>
+      {trayVolume.el}
       <div class="wp-follow-route" ref={followRow} hidden>
         <Icon name="adjustments" />
         <div class="wp-output-route__device">
@@ -408,7 +437,11 @@ export const createHome = (ctx: Ctx): Page => {
     </div>
   ) as HTMLDivElement;
 
+  let priorPresentation: string | undefined;
   const renderHero = (): void => {
+    const surface = document.documentElement.dataset.presentation;
+    if (!store.windowVisible || document.hidden || priorPresentation !== surface) menu.dismiss();
+    priorPresentation = surface;
     clearTimeout(caseReadingExpiry);
     const currentDevice = current();
     if (!currentDevice) {
@@ -444,11 +477,15 @@ export const createHome = (ctx: Ctx): Page => {
     const hasBuds = Boolean(deviceArt.left && deviceArt.right);
     const offlineSource = offline && !hasBuds ? deviceArt.headphone ?? null : null;
     const ready = connected && st?.ready === true;
-    const fullWindow = document.documentElement.dataset.presentation !== 'tray';
-    const showRecovery = isPairside && fullWindow && failed && !store.desktopOnly;
-    const canAnimate = !reducedMotion.matches && !document.hidden && !document.body.classList.contains('is-hidden');
+    const presentation = document.documentElement.dataset.presentation;
+    const fullWindow = presentation !== 'tray';
+    // Windows can have a link while the controls handshake is still pending.
+    // Its check window ending doesn't mean the remembered settings are live.
+    const unconfirmed = connected && !ready && st?.checking === false;
+    const showRecovery = isPairside && fullWindow && (failed || unconfirmed) && !store.desktopOnly;
+    const canAnimate = !store.reduceMotion && !reducedMotion.matches && !document.hidden && !document.body.classList.contains('is-hidden');
     const { waiting: waitingAssets, success } = overviewMotion(artworkKey);
-    if (waitingAssets && (offline || nearby || conn === 'connecting')) {
+    if (waitingAssets && !ready) {
       setAttr(warmWaitingPoster, 'src', waitingAssets.poster);
       if (offline && canAnimate) waitingMotion.warm(waitingAssets);
     }
@@ -460,39 +497,42 @@ export const createHome = (ctx: Ctx): Page => {
       observedDevice = d.id;
       confirmedConnection = ready;
       celebrating = null;
-    } else if (!connected) {
+    } else if (!ready) {
       confirmedConnection = false;
       celebrating = null;
     } else if (!canAnimate) {
       celebrating = null;
-      confirmedConnection ||= ready;
-    } else if (ready) {
+      confirmedConnection = true;
+    } else {
       if (!confirmedConnection && clip) {
         celebrating = d.id;
       }
       confirmedConnection = true;
     }
-    const waiting = conn === 'connecting' || conn === 'reconnecting' ||
-      (connected && !ready && !confirmedConnection && (st?.checking ?? true));
+    const waiting = conn === 'connecting' || conn === 'reconnecting' || (connected && !ready && !unconfirmed);
     const revealing = celebrating === d.id;
+    // Keep the same case poster under recovery and the first delayed reveal
+    // frame. Only proximity and a pending check should run the turn decoder.
+    const showStage = nearby || waiting || unconfirmed || revealing;
     const playingWait = (nearby || waiting) && !revealing && canAnimate;
     const hardware = connected ? deviceArt : null;
-    const waitingPoster = (nearby || waiting || revealing) && warmWaitingPoster.naturalWidth &&
+    const waitingPoster = showStage && warmWaitingPoster.naturalWidth &&
       warmWaitingPoster.getAttribute('src') === waitingAssets?.poster ? waitingAssets?.poster : undefined;
-    const showDevice = connected && !waiting && !revealing;
+    const showDevice = ready && !revealing;
     const openCase = d.caseOpen === true ? deviceArt.caseOpen : undefined;
     const casePoster = !offline && !showDevice
       ? waitingPoster ?? openCase ?? deviceArt.case ?? deviceArt.headphone
       : null;
     const cancellable = conn === 'connecting' && d.connectCancelable !== false;
     if (cancellable) cancelDevice = d.id;
-    else if (!connected || showDevice || cancelDevice !== d.id) cancelDevice = null;
+    else if (!connected || unconfirmed || showDevice || cancelDevice !== d.id) cancelDevice = null;
     const carryCancel = connected && !showDevice && cancelDevice === d.id;
     const lifting = revealing && !connection.el.hidden;
     const scene = revealing && !lifting && carryCancel ? 'connecting' : revealing ? 'revealing' : waiting ? 'connecting' :
       showDevice ? 'connected' : nearby ? 'nearby' :
-      conn === 'attachFailed' ? 'failed' : 'disconnected';
-    const animate = heroMotion.prepare(d.id, scene, hero, heroVisual, menu.title, actions, offlineArtwork,
+      failed || unconfirmed ? 'failed' : 'disconnected';
+    if (!canAnimate) heroMotion.reset();
+    const animate = !canAnimate ? undefined : heroMotion.prepare(d.id, scene, hero, heroVisual, menu.title, actions, offlineArtwork,
       !clip ? batteries.el : undefined);
     setHidden(offlineBuds, !hasBuds);
     setAttr(offlineLeft, 'src', offline ? deviceArt.left ?? null : null);
@@ -525,7 +565,7 @@ export const createHome = (ctx: Ctx): Page => {
         },
       });
     }
-    const onFilm = !!waitingAssets && (nearby || waiting || revealing);
+    const onFilm = !!waitingAssets && showStage;
     const matchingPoster = waitingPoster && waitingPoster === casePoster;
     const lidUp = !!openCase && casePoster === openCase;
     setClass(art, 'wp-connect-wait', !!matchingPoster);
@@ -535,20 +575,30 @@ export const createHome = (ctx: Ctx): Page => {
     const showArt = !!casePoster;
     setHidden(art, !showArt);
 
-    setAttr(status, 'class', `wp-status wp-status--${STATUS_KIND[waiting ? 'connecting' : conn]}`);
-    setClass(status, 'wp-sr', (!newlyPaired && conn === 'notConnected') || showDevice || showRecovery);
+    const statusKind = STATUS_KIND[unconfirmed ? 'attachFailed' : waiting ? 'connecting' : conn];
+    const showModel = showDevice || (store.desktopOnly && conn === 'notConnected' && !newlyPaired);
+    setAttr(status, 'class', `wp-status wp-status--${statusKind}${showModel ? ' wp-sr' : ''}`);
     setText(hardwareModel, d.model);
-    setHidden(hardwareModel, !(showDevice || conn === 'notConnected' || showRecovery) || d.name.trim().toLowerCase() === d.model.trim().toLowerCase());
+    const sameName = d.name.trim().toLowerCase() === d.model.trim().toLowerCase();
+    setHidden(hardwareModel, !fullWindow || !showModel || sameName);
+    menu.refreshStatus();
     setText(
       statusText,
-      (waiting && connected) || carryCancel ? t('status.connecting')
+      unconfirmed ? t('home.controlsFailed')
+        : waiting && connected ? t('diagnostics.controlsWaiting')
+        : carryCancel ? t('status.connecting')
+        : connected && !fullWindow && sameName ? t('status.connected')
         : connected ? t('status.connectedModel', { model: d.model })
         : newlyPaired && !waiting && !failed ? t('pair.detected')
         : nearby ? t('status.nearby')
+        : fullWindow && !sameName && conn === 'notConnected' ? `${t('status.notConnected')} · ${d.model}`
         : failed && isPairside && !store.desktopOnly ? t('home.controlsFailed') : t(`status.${conn}`),
     );
 
     const bat = st?.battery ?? null;
+    if (!showDevice && (batteries.el.contains(document.activeElement) || deviceControls.contains(document.activeElement))) {
+      menu.title.focus({ preventScroll: true });
+    }
     const single = capsOf(d).has('singleBattery') || headphones;
     const broadcast = currentDevice.caseBroadcast;
     const docked = currentDevice.caseBuds;
@@ -583,8 +633,8 @@ export const createHome = (ctx: Ctx): Page => {
     setClass(heroVisual, 'wp-hero__visual--film', !!onFilm || revealing);
     setClass(heroVisual, 'wp-hero__visual--revealing', revealing);
     setClass(heroVisual, 'wp-hero__visual--settled', showDevice);
-    setClass(hero, 'wp-hero--discovery', nearby || waiting || revealing);
-    if (fullWindow && nearby) {
+    setClass(hero, 'wp-hero--discovery', showStage);
+    if (nearby) {
       const anyNearby = nearbyLevels.update(d.batteries, { left: '', right: '' }, null,
         (broadcast || currentDevice.rememberedCase) && !single ? d.id : undefined, broadcast, currentDevice.rememberedCase, caseBuds);
       setHidden(nearbyLevels.el, !anyNearby);
@@ -600,12 +650,21 @@ export const createHome = (ctx: Ctx): Page => {
     if (deviceControls.inert === showDevice) deviceControls.inert = !showDevice;
 
     const firstConnect = newlyPaired && !connected && !waiting && !failed;
-    const showWakeHint = conn === 'notConnected' && d.hasKeys && !firstConnect;
-    setClass(keysHint, 'wp-hero__hint--wake', showWakeHint);
-    setText(hintText, t(store.desktopOnly ? newlyPaired ? 'pair.useWindowsOutput' : 'setup.desktopOnly'
+    const showWakeHint = conn === 'notConnected' && d.hasKeys && !firstConnect && !store.desktopOnly;
+    const hint = store.desktopOnly ? newlyPaired ? 'pair.useWindowsOutput' : 'setup.desktopOnly'
       : firstConnect ? 'pair.connectNext'
-      : showWakeHint ? d.art === 'max' ? 'home.hintMax' : 'home.hintBuds' : 'home.keysHint'));
-    setHidden(keysHint, !store.desktopOnly && !firstConnect && (failed || (!showWakeHint && (d.hasKeys || connected))));
+      : showWakeHint ? d.art === 'max' ? 'home.hintMax' : 'home.hintBuds'
+      : fullWindow && conn === 'reconnecting' ? 'home.reopening'
+      : fullWindow && conn === 'available' ? 'home.switchControls'
+      : !d.hasKeys && !failed && !waiting && !connected ? 'home.keysHint'
+      : fullWindow && nearby && nearbyLevels.el.hidden ? 'home.hintNearby'
+      : null;
+    setClass(keysHint, 'wp-hero__hint--wake', showWakeHint);
+    setText(hintText, hint ? t(hint) : '');
+    const openSettings = fullWindow && isPairside && !store.desktopOnly && conn === 'notConnected' && !firstConnect;
+    if (!openSettings && document.activeElement === bluetoothSettings) menu.title.focus({ preventScroll: true });
+    setHidden(bluetoothSettings, !openSettings);
+    setHidden(keysHint, !hint);
 
     setClass(hero, 'wp-hero--lift-playing', lifting);
     const act =
@@ -621,8 +680,9 @@ export const createHome = (ctx: Ctx): Page => {
               : conn === 'available'
                 ? (['home.openPairControls', 'primary'] as const)
               : (['home.connect', 'primary'] as const);
-    setHidden(actions, !act || (connected && !showDevice && !carryCancel && fullWindow));
-    if (lifting && actions.contains(document.activeElement)) menu.title.focus({ preventScroll: true });
+    const hideAction = !act || (connected && !showDevice && !carryCancel && fullWindow && !unconfirmed);
+    if ((hideAction || lifting) && actions.contains(document.activeElement)) menu.title.focus({ preventScroll: true });
+    setHidden(actions, hideAction);
     if (actions.inert !== lifting) actions.inert = lifting;
     if (act) {
       setAttr(action, 'class', `wp-btn wp-btn--${act[1]}`);
@@ -633,12 +693,16 @@ export const createHome = (ctx: Ctx): Page => {
       diagnostics.leave();
     }
     setHidden(recovery, !showRecovery);
-    if (showRecovery) diagnostics.syncDevice();
-    outputDevice = showDevice && ready ? d.id : null;
+    if (showRecovery) {
+      setText(recoveryHint, t(unconfirmed ? 'home.controlsPending' : 'home.retryHint'));
+      diagnostics.syncDevice();
+    }
+    outputDevice = showDevice ? d.id : null;
     renderOutput();
-    const nextPlayerDevice = fullWindow ? outputDevice : null;
-    if (nextPlayerDevice !== playerDevice) {
-      playerDevice = nextPlayerDevice;
+    if (outputDevice !== playerDevice || presentation !== lastPresentation) {
+      playerDevice = outputDevice;
+      lastPresentation = presentation;
+      trayFeatures.render();
       renderPlayer();
       activity.render();
     }
@@ -646,6 +710,11 @@ export const createHome = (ctx: Ctx): Page => {
   };
 
   const renderNc = (): void => {
+    if (customizingTray()) {
+      if (ncHint.matches(':popover-open')) ncHint.hidePopover();
+      if (!balance.input.disabled) balance.render(false);
+      return;
+    }
     const d = current();
     if (!d) {
       return;
@@ -695,6 +764,7 @@ export const createHome = (ctx: Ctx): Page => {
     el,
     anchors: { listening: ncGroup, balance: balance.input },
     leave: () => {
+      menu.dismiss();
       nowPlaying.leave();
       playerDevice = null;
       outputDevice = null;
@@ -715,6 +785,7 @@ export const createHome = (ctx: Ctx): Page => {
       connection.reset();
       waitingMotion.reset();
       heroMotion.reset();
+      trayVolume.cancel();
       diagnostics.leave();
     },
     returnFocus: from => {
@@ -731,7 +802,7 @@ export const createHome = (ctx: Ctx): Page => {
       nowPlaying: renderPlayer,
       mediaTimeline: () => { if (!dashboard.hidden) nowPlaying.renderTimeline(); },
       outputRoute: () => { renderOutput(); if (diagnostics.el.open) diagnostics.outputChanged(); },
-      spotifySpatial: renderOutput,
+      spotifySpatial: () => { renderOutput(); trayFeatures.spatial(); },
       connectionCheck: diagnostics.paint,
       update: () => {
         const u = store.update;
@@ -752,6 +823,7 @@ export const createHome = (ctx: Ctx): Page => {
         }
       },
       nc: renderNc,
+      features: () => { trayFeatures.render(); renderOutput(); },
     },
   };
 };

@@ -1,11 +1,16 @@
 import { setAttr, setHidden, setText } from '../dom';
+import { deviceArtwork } from '../hardwareArt';
 import { t } from '../i18n';
-import { Glyph, Icon } from '../icons';
+import { Icon } from '../icons';
 import type { Device, DeviceId } from '../protocol';
+import { store } from '../state';
 
 type DeviceMenu = {
   el: HTMLDivElement;
+  traySlot: HTMLDivElement;
   readonly title: HTMLElement;
+  refreshStatus: () => void;
+  dismiss: () => void;
   render: (devices: Device[], selected: Device) => void;
 };
 
@@ -14,6 +19,7 @@ type Item = {
   title: HTMLSpanElement;
   meta: HTMLSpanElement;
   check: SVGSVGElement;
+  image: HTMLImageElement;
 };
 
 export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => {
@@ -32,6 +38,12 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
   let selected: DeviceId | null = null;
   const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
   const collapsed = { opacity: '0', transform: 'translateY(-6px) scale(.97)' };
+  const status = (device: Device) => {
+    if (device.conn === 'connected' && (device.id !== store.attached || !store.state?.ready))
+      return t(device.id === store.attached && store.state?.checking === false ? 'home.controlsFailed' : 'diagnostics.controlsWaiting');
+    if (device.conn === 'attachFailed' && !store.desktopOnly) return t('home.controlsFailed');
+    return t(device.conn === 'elsewhere' ? 'status.nearby' : `status.${device.conn}`);
+  };
 
   const focusItem = (i: number): void => {
     const n = items.length;
@@ -41,6 +53,9 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
   const createItem = (d: Device): Item => {
     let title!: HTMLSpanElement;
     let meta!: HTMLSpanElement;
+    const image = new Image();
+    image.alt = '';
+    image.draggable = false;
     const check = (
       <Icon name="check" class="wp-menu__check" />
     ) as SVGSVGElement;
@@ -56,7 +71,7 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
         }}
       >
         <span class="wp-menu__glyph">
-          <Glyph name={d.art === 'max' ? 'max' : 'pair'} />
+          {image}
         </span>
         <span class="wp-menu__text">
           <span class="wp-menu__title" ref={title} />
@@ -65,7 +80,7 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
         {check}
       </button>
     ) as HTMLButtonElement;
-    return { btn, title, meta, check };
+    return { btn, title, meta, check, image };
   };
   /* Keyed by device id so a still-present item keeps its focus; a focused item that moves or goes away hands focus
      back while the menu is open. */
@@ -93,8 +108,10 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
       if (checked) {
         checkedAt = i;
       }
+      const art = deviceArtwork(d, false, store.maxFinishes[d.id]);
+      setAttr(item.image, 'src', art.headphone ?? art.right ?? null);
       setText(item.title, d.name);
-      setText(item.meta, t(d.conn === 'elsewhere' ? 'status.nearby' : `status.${d.conn}`));
+      setText(item.meta, status(d));
       setAttr(item.btn, 'aria-checked', String(checked));
       setHidden(item.check, !checked);
       if (prev.nextSibling !== item.btn) {
@@ -116,7 +133,7 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
       : collapsed;
     motion?.cancel();
     motion = null;
-    if (reducedMotion.matches) {
+    if (store.reduceMotion || reducedMotion.matches) {
       setHidden(menu, !opening);
       return;
     }
@@ -177,7 +194,7 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
           }
         }}
         onkeydown={(e) => {
-          if (e.key === 'ArrowDown' && !open) {
+          if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !open) {
             e.preventDefault();
             openMenu();
           } else if (e.key === 'Escape' && open) {
@@ -228,16 +245,35 @@ export const createDeviceMenu = (onPick: (id: DeviceId) => void): DeviceMenu => 
     </div>
   ) as HTMLDivElement;
 
+  const traySlot = <div class="wp-device-picker-slot" /> as HTMLDivElement;
   document.addEventListener('pointerdown', (e) => {
-    if (open && !el.contains(e.target as Node)) {
+    if (open && !el.contains(e.target as Node) && !menu.contains(e.target as Node)) {
       close(false);
     }
   });
 
   return {
     el,
+    traySlot,
     get title() { return button.hidden ? staticBox : button; },
+    // The handshake can finish while the list is open without a devices event.
+    refreshStatus() {
+      if (!open || !store.attached) return;
+      const item = byId.get(store.attached);
+      const device = store.byId.get(store.attached);
+      if (item && device) setText(item.meta, status(device));
+    },
+    dismiss: () => {
+      open = false;
+      button.setAttribute('aria-expanded', 'false');
+      motion?.cancel();
+      motion = null;
+      menu.inert = true;
+      setHidden(menu, true);
+    },
     render: (list, d) => {
+      const parent = document.documentElement.dataset.presentation === 'tray' ? traySlot : el;
+      if (menu.parentElement !== parent) parent.append(menu);
       devices = list;
       selected = d.id;
       const multi = list.length > 1;

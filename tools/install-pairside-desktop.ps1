@@ -36,15 +36,69 @@ $installedFolder = if ($Live) { 'Pairside' } else { 'Pairside Preview' }
 $install = Join-Path (Join-Path $programs 'Programs') $installedFolder
 if ($StageDirectory) { $install = [IO.Path]::GetFullPath($StageDirectory) }
 $exe = Join-Path $install 'Pairside.exe'
-foreach ($desktopProcess in (Get-Process -Name 'Pairside' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
-    [Threading.EventWaitHandle]$shutdownEvent = $null
-    if ([Threading.EventWaitHandle]::TryOpenExisting("Local\Parity.Shutdown.$($desktopProcess.Id)", [ref]$shutdownEvent)) {
-        try { [void]$shutdownEvent.Set() }
-        finally { $shutdownEvent.Dispose() }
-        if ($desktopProcess.WaitForExit(12000)) { continue }
+function Close-ParityForUpdate {
+    if ($StageDirectory) { return }
+    foreach ($desktopProcess in (Get-Process -Name 'Pairside' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $exe })) {
+        [Threading.EventWaitHandle]$shutdownEvent = $null
+        if ([Threading.EventWaitHandle]::TryOpenExisting("Local\Parity.Shutdown.$($desktopProcess.Id)", [ref]$shutdownEvent)) {
+            try {
+                [void]$shutdownEvent.Set()
+                if ($desktopProcess.WaitForExit(4000)) { continue }
+                # Request a second graceful dispatch. Never kill an app still
+                # restoring audio, and never replace files while it is alive.
+                [void]$shutdownEvent.Set()
+                if ($desktopProcess.WaitForExit(8000)) { continue }
+            }
+            finally { $shutdownEvent.Dispose() }
+        }
+        if ($desktopProcess.HasExited) { continue }
+        throw "Quit $appName from its tray menu before updating the desktop app."
     }
-    if ($desktopProcess.HasExited) { continue }
-    throw "Quit $appName from its tray menu before updating the desktop app."
+}
+
+function Get-RetiredAppFiles([string]$installRoot, [hashtable]$incoming) {
+    $inventory = Join-Path $installRoot 'parity-installed.json'
+    if (![IO.File]::Exists($inventory)) { return }
+    try {
+        $previous = Get-Content -LiteralPath $inventory -Raw -Encoding UTF8 | ConvertFrom-Json
+    } catch {
+        Write-Warning 'The previous inventory is unreadable. Keeping unlisted files during repair.'
+        return
+    }
+    if ($previous.product -ne 'Parity' -or $previous.schema -ne 1 -or $previous.files.path -notcontains 'Pairside.exe') { return }
+
+    # Use inventory paths only as lookup keys. Only visit physical directories
+    # below the checked install root, even if an old inventory contains links or "..".
+    $retired = @{}
+    $folders = @{}
+    foreach ($entry in $previous.files) {
+        if ($entry.path -isnot [string] -or $incoming.ContainsKey($entry.path) -or
+            $entry.sha256 -isnot [string] -or $entry.sha256 -notmatch '^[0-9a-f]{64}$') { continue }
+        $retired[$entry.path] = $entry.sha256
+        $parent = $entry.path
+        while ($parent.LastIndexOf('\') -ge 0) {
+            $parent = $parent.Substring(0, $parent.LastIndexOf('\'))
+            $folders[$parent] = $true
+        }
+    }
+    if (!$retired.Count) { return }
+    $root = [IO.DirectoryInfo]::new($installRoot)
+    $prefixLength = $root.FullName.TrimEnd('\').Length + 1
+    $pending = [Collections.Generic.Queue[IO.DirectoryInfo]]::new()
+    $pending.Enqueue($root)
+    while ($pending.Count) {
+        foreach ($item in $pending.Dequeue().EnumerateFileSystemInfos()) {
+            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+            $relative = $item.FullName.Substring($prefixLength)
+            if ($item -is [IO.DirectoryInfo]) {
+                if ($folders.ContainsKey($relative)) { $pending.Enqueue($item) }
+            } elseif ($retired.ContainsKey($relative) -and
+                (Get-FileHash -LiteralPath $item.FullName).Hash -eq $retired[$relative]) {
+                # Keep user edits and files that were never part of our package.
+                @{ Destination = $item.FullName; Existing = $true; RetiredHash = $retired[$relative] }
+            }
+        }
+    }
 }
 
 function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
@@ -52,10 +106,37 @@ function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
     $installRoot = [IO.Path]::GetFullPath($installFolder)
     $changes = [Collections.Generic.List[object]]::new()
     $unchanged = 0
-    foreach ($file in Get-ChildItem -LiteralPath $sourceRoot -Recurse -File) {
-        $relative = $file.FullName.Substring($sourceRoot.Length + 1)
+    $checked = @{}
+    $incoming = @{}
+    $files = @(Get-ChildItem -LiteralPath $sourceRoot -Recurse -File -Force:$packaged)
+    if ($packaged) {
+        # All packages track installed files. Only Setup-managed installations
+        # also have an uninstaller. Commit the inventory last for both paths.
+        if ($maintainUninstaller) {
+            $files += Get-Item -LiteralPath (Join-Path $PSScriptRoot 'Uninstall-Parity.ps1')
+        }
+        $files += Get-Item -LiteralPath (Join-Path $PSScriptRoot 'manifest.json')
+    }
+    foreach ($file in $files) {
+        $relative = if ($file.DirectoryName -eq $PSScriptRoot) {
+            if ($file.Name -eq 'manifest.json') { 'parity-installed.json' } else { $file.Name }
+        } else { $file.FullName.Substring($sourceRoot.Length + 1) }
+        $incoming.Add($relative, $true)
         $destination = Join-Path $installRoot $relative
-        $existing = Get-Item -LiteralPath $destination -ErrorAction SilentlyContinue
+        $folder = Split-Path -Parent $destination
+        while ($folder -and !$checked.ContainsKey($folder)) {
+            $item = Get-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+            if ($item -and (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint))) {
+                throw "A file or link blocks the update at $folder."
+            }
+            $checked[$folder] = $true
+            if ($folder -eq $installRoot) { break }
+            $folder = Split-Path -Parent $folder
+        }
+        $existing = Get-Item -LiteralPath $destination -Force -ErrorAction SilentlyContinue
+        if ($existing -and ($existing.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "A link blocks the update at $destination."
+        }
         if ($existing -and $existing.PSIsContainer) {
             throw "A directory is blocking $destination."
         }
@@ -65,6 +146,12 @@ function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
             continue
         }
         $changes.Add(@{ Source = $file.FullName; Destination = $destination; Existing = [bool]$existing })
+    }
+    if ($packaged) {
+        foreach ($retired in Get-RetiredAppFiles $installRoot $incoming) {
+            # Move into the same rollback area before replacing the inventory.
+            $changes.Insert(0, $retired)
+        }
     }
 
     if ($changes.Count -gt 0) {
@@ -76,14 +163,23 @@ function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
         try {
             for ($i = 0; $i -lt $changes.Count; $i++) {
                 $change = $changes[$i]
-                $change.Staged = Join-Path $stage "$i.new"
                 $change.Backup = Join-Path $stage "$i.old"
+                if ($change.RetiredHash) { continue }
+                $change.Staged = Join-Path $stage "$i.new"
                 [IO.File]::Copy($change.Source, $change.Staged)
             }
+            # Leave the current app running through prerequisites, verification, the
+            # update lock and staging. A no-op repair should never interrupt audio.
+            Close-ParityForUpdate
             foreach ($change in $changes) {
                 [IO.Directory]::CreateDirectory((Split-Path -Parent $change.Destination)) | Out-Null
                 $started++
-                if ($change.Existing) {
+                if ($change.RetiredHash) {
+                    [IO.File]::Move($change.Destination, $change.Backup)
+                    if ((Get-FileHash -LiteralPath $change.Backup).Hash -ne $change.RetiredHash) {
+                        throw "A file changed during the update at $($change.Destination). Retry the update."
+                    }
+                } elseif ($change.Existing) {
                     [IO.File]::Replace($change.Staged, $change.Destination, $change.Backup)
                 } else {
                     [IO.File]::Move($change.Staged, $change.Destination)
@@ -94,7 +190,9 @@ function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
                 $change = $changes[$i]
                 try {
                     if ([IO.File]::Exists($change.Backup)) {
-                        if ([IO.File]::Exists($change.Destination)) {
+                        # A recreated retired path belongs to another writer. Move
+                        # will fail safely and leave the backup for manual recovery.
+                        if (!$change.RetiredHash -and [IO.File]::Exists($change.Destination)) {
                             [IO.File]::Replace($change.Backup, $change.Destination, [NullString]::Value)
                         } else {
                             [IO.File]::Move($change.Backup, $change.Destination)
@@ -104,17 +202,21 @@ function Install-AppFiles([string]$sourceFolder, [string]$installFolder) {
                     }
                 } catch {
                     $recovered = $false
-                    Write-Warning "Could not restore $($change.Destination). Backups remain in $stage."
+                    Write-Warning "Could not restore $($change.Destination). Backups remain in $stage." -WarningAction Continue
                 }
             }
             throw
         } finally {
             if ($recovered) {
-                foreach ($change in $changes) {
-                    if ($change.Staged) { [IO.File]::Delete($change.Staged) }
-                    if ($change.Backup) { [IO.File]::Delete($change.Backup) }
+                try {
+                    foreach ($change in $changes) {
+                        if ($change.Staged) { [IO.File]::Delete($change.Staged) }
+                        if ($change.Backup) { [IO.File]::Delete($change.Backup) }
+                    }
+                    [IO.Directory]::Delete($stage)
+                } catch {
+                    Write-Warning "Could not remove temporary update files in $stage. $($_.Exception.Message)" -WarningAction Continue
                 }
-                [IO.Directory]::Delete($stage)
             }
         }
     }
@@ -155,11 +257,10 @@ function Initialize-LiveProfile {
     }
 }
 
+$uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ParityDesktop'
 function Register-ParityUninstaller {
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Uninstall-Parity.ps1') -Destination $install -Force
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Destination (Join-Path $install 'parity-installed.json') -Force
     if ($StageDirectory) { return }
-    $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\ParityDesktop'
+    $key = $uninstallKey
     New-Item -Path $key -Force | Out-Null
     $powershell = Join-Path ([Environment]::SystemDirectory) 'WindowsPowerShell/v1.0/powershell.exe'
     $uninstall = Join-Path $install 'Uninstall-Parity.ps1'
@@ -199,8 +300,19 @@ try {
     throw "Cannot lock the installation at $install. If another update is running, let it finish and try again. $($_.Exception.Message)"
 }
 try {
+    # A ZIP may update an installation created by Setup. Check ownership under
+    # the update lock, including the registered location if a file needs repair.
+    $maintainUninstaller = $RegisterUninstall
+    if ($packaged -and !$maintainUninstaller) {
+        $maintainUninstaller = [IO.File]::Exists((Join-Path $install 'parity-installed.json')) -and
+            [IO.File]::Exists((Join-Path $install 'Uninstall-Parity.ps1'))
+        if (!$StageDirectory -and !$maintainUninstaller) {
+            $registration = Get-ItemProperty -LiteralPath $uninstallKey -Name InstallLocation -ErrorAction SilentlyContinue
+            $maintainUninstaller = $registration.InstallLocation -eq $install
+        }
+    }
     Install-AppFiles $source $install
-    if ($RegisterUninstall) { Register-ParityUninstaller }
+    if ($maintainUninstaller) { Register-ParityUninstaller }
     if (!$StageDirectory) {
         if ($Live -and (!$packaged -or $manifest.bluetooth -ne 'parity')) { Initialize-LiveProfile }
         New-ParityShortcut

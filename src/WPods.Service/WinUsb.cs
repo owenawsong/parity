@@ -30,6 +30,8 @@ internal sealed class Urb
     /// <summary>The service's own ACL OUT packets (one L2CAP PDU, already fragmented); no RET goes to Windows.</summary>
     public bool Internal;
     public byte[][]? Fragments;
+    /// <summary>Rechecked under the HCI lock before a queued stream recovery command is written.</summary>
+    public Func<bool>? CanSend;
 }
 
 /// <summary>Result of one isochronous transfer: IN data as the controller placed it, per-packet offset, length, USBD status.</summary>

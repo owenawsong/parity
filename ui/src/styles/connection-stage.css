@@ -13,6 +13,10 @@
 html:not([data-presentation='tray']) .wp-hero__visual--model-motion > :is(.wp-connect-wait, .wp-connect-motion) {
   scale: 1.12;
 }
+/* The film has transparent overscan. Keep it off the pane's scroll bounds. */
+html:not([data-presentation='tray']) .wp-hero__visual--model-motion.wp-hero__visual--film {
+  overflow-x: clip;
+}
 .wp-hero__visual--revealing:has(.wp-connect-motion:not([hidden])) > .wp-hero__art--poster {
   visibility: hidden;
 }

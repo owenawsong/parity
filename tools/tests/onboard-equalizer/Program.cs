@@ -38,9 +38,11 @@ await Report(malformed);
 Expect(!await Write(preview), "An invalid settings report enabled EQ.");
 await Report(Aap.CustomEqPacket(reported));
 Expect(await Write(preview), "The first preview was refused.");
+long firstWrite = Environment.TickCount64;
 await ExpectCurve(preview);
 Expect(await Write(preview), "The matching commit did not reuse the preview.");
 Expect(await Write(newest), "The next curve was refused.");
+Expect(Environment.TickCount64 - firstWrite >= 180, "Distinct EQ writes were sent back to back.");
 await ExpectCurve(newest);
 
 // The earbuds can repeat their original snapshot without producing a settings delta.
@@ -69,10 +71,29 @@ catch (OperationCanceledException) when (stale.IsCancellationRequested)
 
 Expect(await Write(nextMode), "The obsolete preview blocked the final write.");
 await ExpectCurve(nextMode);
+// A burst of A/B switches may replace a curve while it waits for the EQ
+// interval. This wait must neither hold up a different command nor leak an
+// obsolete packet after cancellation.
+using var rapid = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token);
+var waiting = session.WriteCustomEqAsync(obsolete, rapid.Token).AsTask();
+Expect(!waiting.IsCompleted && gate.CurrentCount == 1, "The pacing wait held the shared write gate.");
+rapid.Cancel();
+try
+{
+    await waiting;
+    throw new InvalidOperationException("Superseded curve escaped the pacing wait.");
+}
+catch (OperationCanceledException) when (rapid.IsCancellationRequested)
+{
+}
+Expect(await Write(newest), "A final curve did not replace the canceled change.");
+await ExpectCurve(newest);
+var disconnecting = Write(obsolete).AsTask();
 await server.WriteAsync(new byte[] { ServicePipes.AapEnded, 0, 0, 0, 0 }, timeout.Token);
 await session.Completion.WaitAsync(timeout.Token);
+Expect(!await disconnecting, "The old connection accepted a deferred EQ write after disconnect.");
 Expect(!await Write(nextMode), "A closed channel reused a successful write.");
-Console.WriteLine("Onboard EQ replay passed report gating, duplicate suppression, superseded previews, and closed channels.");
+Console.WriteLine("Onboard EQ replay passed report gating, duplicate suppression, paced writes, superseded previews, and closed channels.");
 
 ValueTask<bool> Write(OnboardEq eq) => session.WriteCustomEqAsync(eq, timeout.Token);
 

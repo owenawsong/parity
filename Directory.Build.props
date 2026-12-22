@@ -14,4 +14,11 @@
   <PropertyGroup Condition="'$(ParityBluetooth)' == 'true'">
     <DefineConstants>$(DefineConstants);PARITY_BLUETOOTH</DefineConstants>
   </PropertyGroup>
+  <!-- A source archive can live under an unrelated checkout. Do not expose
+       that parent repository or append its commit to the desktop version. -->
+  <PropertyGroup Condition="'$(PairsideLive)' == 'true' Or '$(ParityBluetooth)' == 'true'">
+    <Company>Parity</Company>
+    <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
+    <EnableSourceControlManagerQueries Condition="!Exists('$(MSBuildThisFileDirectory).git')">false</EnableSourceControlManagerQueries>
+  </PropertyGroup>
 </Project>

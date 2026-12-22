@@ -63,6 +63,7 @@ internal sealed partial class TrayApp : ApplicationContext
     private readonly ConnectionManager _connections;
     private readonly NearbyService _nearby;
     private readonly MicPipeline _mic;
+    private readonly EarPause _earPause;
     private readonly ConversationDucker _ducker;
     private readonly Mixer _mixer;
     private readonly Localization _locales;
@@ -147,13 +148,14 @@ internal sealed partial class TrayApp : ApplicationContext
         PostMain(_writer.End());
     }
 
-    public TrayApp(SettingsStore settings, ConnectionManager connections, NearbyService nearby, MicPipeline mic,
+    public TrayApp(SettingsStore settings, ConnectionManager connections, NearbyService nearby, MicPipeline mic, EarPause earPause,
         LowLatencyKeepAlive keepAlive, ConversationDucker ducker, Mixer mixer, Localization locales, bool startHidden)
     {
         _settings = settings;
         _connections = connections;
         _nearby = nearby;
         _mic = mic;
+        _earPause = earPause;
         _ducker = ducker;
         _mixer = mixer;
         _locales = locales;
@@ -182,6 +184,10 @@ internal sealed partial class TrayApp : ApplicationContext
         _appIcon = Icon.ExtractAssociatedIcon(Environment.ProcessPath!)!;
 #endif
         _host = new HostWindow(OnColorsChanged, OnDisplayChanged, OnHotKey);
+#if PAIRSIDE_LIVE
+        _host.SystemSuspending += _earPause.OnSystemSuspend;
+        _host.SystemResumed += _earPause.OnSystemResume;
+#endif
         _host.SystemResumed += _nearby.OnSystemResume;
         StartHotkeys();
         if (_activity is not null)
@@ -199,6 +205,9 @@ internal sealed partial class TrayApp : ApplicationContext
 
         connections.Attached += OnAttached;
         connections.Ready += OnConnectReady;
+#if PAIRSIDE_LIVE
+        earPause.Media.Decision += connections.Timeline.Record;
+#endif
         connections.Detached += OnDetached;
         connections.DevicesChanged += () => MarkDirty(Dirty.Devices);
         connections.LinkChanged += OnLinkChanged;
@@ -217,8 +226,13 @@ internal sealed partial class TrayApp : ApplicationContext
         _service.Changed += state => _ui.Post(_ => OnServiceState(state), null);
         _serviceDownTimer.Tick += OnServiceDownTimer;
         _settingsResetPending = settings.LoadFailed;
-        // Updates run in the service; the app only shows them and forwards the user's choices.
-        if (!AppIdentity.IsPairside)
+        // Parity shows the service that actually answered. Never forward the
+        // upstream update feed into Parity's independent release channel.
+        if (AppIdentity.IsPairside)
+        {
+            _service.ActiveVersionChanged += () => _ui.Post(_ => SendUpdate(), null);
+        }
+        else
         {
             _service.UpdateChanged += info => _ui.Post(_ => OnUpdate(info), null);
         }
@@ -657,6 +671,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             Utf8JsonWriter w = _writer.Begin("listeningMode");
             w.WriteString("id", Mac.Format(session.Address));
+            w.WriteNumber("connectionId", session.ConnectionId);
             MessageWriter.WriteListeningMode(w, state);
             SendMain(Sent.ListeningMode, _writer.End(), force);
         }
@@ -664,6 +679,7 @@ internal sealed partial class TrayApp : ApplicationContext
         {
             Utf8JsonWriter w = _writer.Begin("settings");
             w.WriteString("id", Mac.Format(session.Address));
+            w.WriteNumber("connectionId", session.ConnectionId);
             w.WriteStartObject("settings");
             MessageWriter.WriteSettingFields(w, state);
             w.WriteEndObject();
@@ -927,13 +943,30 @@ internal sealed partial class TrayApp : ApplicationContext
     // Native menu, rebuilt on each open so labels and the startup check are current.
     private void ShowTrayMenu()
     {
-        int choice = TrayMenu.Show(_host.Handle, Text("tray.open"), Text("tray.startup"), StartupRegistration.IsEnabled(), Text("tray.quit"));
+        string? playback = null;
+#if PAIRSIDE_LIVE
+        ulong target = PlaybackShortcutTarget();
+        if (target != 0 && _service.Snapshot().State == ServiceState.Running &&
+            !PlaybackSwitchBusy && _connecting.Count == 0 && _movePlayback == null &&
+            !(_outputRoute?.Address == target && _playbackOutput?.OnPair == true))
+        {
+            string name = ConnectionShortcut.MenuName(DeviceName(target));
+            playback = name.Length == 0 ? Text("hotkeys.movePlayback") :
+                Text("tray.usePlayback").Replace("{name}", name, StringComparison.Ordinal);
+        }
+#endif
+        int choice = TrayMenu.Show(_host.Handle, Text("tray.open"), Text("tray.startup"), StartupRegistration.IsEnabled(), Text("tray.quit"), playback);
         Log.Info("ui", $"tray menu choice {choice}");
         switch (choice)
         {
             case TrayMenu.Open:
                 ShowMain();
                 break;
+#if PAIRSIDE_LIVE
+            case TrayMenu.Playback:
+                if (playback != null) BringPlaybackFromTray(target);
+                break;
+#endif
             case TrayMenu.Startup:
                 ToggleStartupFromTray();
                 break;
@@ -1001,7 +1034,11 @@ internal sealed partial class TrayApp : ApplicationContext
 
     // ---- Exit (tray menu) ----
 
-    internal void RequestExit() => _ui.Post(_ => Exit(), null);
+    internal void RequestExit()
+    {
+        Log.Info("app", "installer shutdown signal received");
+        _ui.Post(_ => Exit(), null);
+    }
 
     private async void Exit()
     {
@@ -1011,20 +1048,32 @@ internal sealed partial class TrayApp : ApplicationContext
         }
         Log.Info("ui", "exit requested");
         _exiting = true;
+        _releaseCheck?.Cancel();
+        _movePlayback?.Cancel();
+        long startedAt = Environment.TickCount64;
+        void Stage(string name) => Log.Info("exit", $"{Environment.TickCount64 - startedAt} ms: {name}");
+        // A failed background task must not prevent the remaining cleanup,
+        // particularly restoration of the Windows playback route and mic release.
+        async Task Finish(string name, Func<Task> finish)
+        {
+            Stage(name);
+            try { await finish(); }
+            catch (Exception error) { Log.Error("exit", name, error); }
+        }
 #if PAIRSIDE_LIVE
         _appleImport?.Cancel();
+        _deviceFeed?.Dispose();
         _pulseFeed?.Dispose();
         _pulseFeed = null;
 #endif
-        StopHeadphoneLevel();
-        await _headphoneLevelCompletion;
+        await Finish("playback levels", () => { StopHeadphoneLevel(); return _headphoneLevelCompletion; });
         _headphoneLevelTimer.Dispose();
-        StopHeadMotion();
-        await _motionStop;
+        await Finish("motion", () => { StopHeadMotion(); return _motionStop; });
 #if PAIRSIDE_LIVE
         EndPulse(null);
-        await ShutdownSpotify();
+        await Finish("restore playback", ShutdownSpotify);
 #endif
+        Stage("save activity and close windows");
         _activityTimer.Dispose();
         CheckpointCaseBattery();
         _activity?.Update(null);
@@ -1032,9 +1081,10 @@ internal sealed partial class TrayApp : ApplicationContext
         DestroyPopup();
         DestroyOsd();
         DestroyMain();
-        await _mic.ShutdownStreamAsync();
+        await Finish("release microphone", _mic.ShutdownStreamAsync);
         // After the detach: the Mixer letting go of the mic earlier would START it again in low latency mode.
-        await _connections.DisposeAsync();
+        await Finish("detach", () => _connections.DisposeAsync().AsTask());
+        Stage("release desktop resources");
         _mixer.Dispose();
         _ducker.Dispose();
         _nearby.Dispose();
@@ -1049,6 +1099,7 @@ internal sealed partial class TrayApp : ApplicationContext
         _appIcon.Dispose();
         NativeUi.DestroyIcon(_trayIconHandle);
         _host.Dispose();
+        Stage("finished");
         Application.Exit();
     }
 }

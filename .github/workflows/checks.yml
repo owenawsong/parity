@@ -27,6 +27,13 @@ jobs:
         with:
           python-version: '3.13'
       - run: npm --prefix ui ci
-      - run: npm --prefix ui run build
+      - run: npm --prefix ui run build -- --source-only
+      - name: Compile the packaged desktop and Bluetooth service
+        run: |
+          dotnet build src/WPods/WPods.csproj -c Release -p:PairsideLive=true -p:ParityBluetooth=true
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          dotnet build src/WPods.Service/WPods.Service.csproj -c Release -p:ParityBluetooth=true
+      - name: Check Setup layouts without installing
+        run: ./tools/tests/check-setup-layout.ps1 -OutputDirectory .build/setup-layout
       - run: python -m pip install playwright
       - run: python tools/tests/run-regressions.py

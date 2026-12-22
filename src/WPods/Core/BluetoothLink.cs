@@ -8,9 +8,10 @@ internal readonly record struct LinkDevice(ulong Address, string Name, bool Up, 
 
 /// <summary>
 /// Paired AirPods (devices with a present AAP service devnode) and their ACL link state, driven by HCI events, radio
-/// arrival/removal and devnode notifications without polling. Events fire on CM notification or thread-pool threads.
+/// arrival/removal and devnode notifications with bounded checks after wake or adapter changes.
+/// Events fire on CM notification or thread-pool threads.
 /// </summary>
-internal sealed unsafe class BluetoothLink : IDisposable
+internal sealed unsafe partial class BluetoothLink : IDisposable
 {
     private readonly Lock _lock = new();
     private readonly Dictionary<ulong, Entry> _devices = [];
@@ -34,15 +35,19 @@ internal sealed unsafe class BluetoothLink : IDisposable
         nint context = GCHandle.ToIntPtr(_self);
         _radioClassNotify = Native.RegisterInterfaceNotification(Native.RadioInterface, context, &OnNotify);
         _deviceInstanceNotify = Native.RegisterDeviceInstanceNotification(context, &OnNotify);
-        foreach (string path in Native.GetInterfaces(Native.RadioInterface))
+        var radios = Native.GetInterfaces(Native.RadioInterface);
+        foreach (string path in radios)
         {
-            AddRadio(path);
+            AddRadio(path, startup: true);
         }
         foreach (string instanceId in Native.GetPresentDeviceIds(Native.AapServicePrefix))
         {
             AddDevice(instanceId, raiseEvents: false);
         }
         Log.Info("link", $"start: radio notify={_radioClassNotify != 0}, AAP service device notify={_deviceInstanceNotify != 0}");
+        bool recover;
+        lock (_lock) recover = radios.Count == 0 || radios.Any(path => !_radioByPath.ContainsKey(path));
+        if (recover) _ = RecoverAsync();
     }
 
     public bool IsUp(ulong address)
@@ -81,13 +86,26 @@ internal sealed unsafe class BluetoothLink : IDisposable
     /// <summary>Re-reads the connected flag, e.g. after AAP open fails with 1167 (an HCI disconnect can be lost over sleep).</summary>
     public void Recheck(ulong address)
     {
-        bool up;
+        Entry? entry;
+        long revision;
         lock (_lock)
         {
-            if (!_devices.TryGetValue(address, out Entry? entry) || entry.Up == (up = Query(address, out _)))
-            {
-                return;
-            }
+            if (_disposed || !_devices.TryGetValue(address, out entry)) return;
+            revision = entry.Revision;
+        }
+        Recheck(address, entry, revision);
+    }
+
+    private void Recheck(ulong address, Entry entry, long revision, bool readName = false)
+    {
+        // This read can block during an adapter reset. A newer HCI event (even a
+        // confirmation) or a re-pair supersedes the Windows snapshot.
+        bool up = TryQuery(address, out string name, readName) == true;
+        lock (_lock)
+        {
+            if (_disposed || _devices.GetValueOrDefault(address) != entry ||
+                entry.Revision != revision || entry.Up == up) return;
+            if (entry.Name.Length == 0 && name.Length != 0) entry.Name = name;
             entry.Up = up;
         }
         Log.Info("link", $"recheck {Mac.Format(address)}: link actually {(up ? "up" : "down")}");
@@ -180,7 +198,8 @@ internal sealed unsafe class BluetoothLink : IDisposable
                     }
                     else
                     {
-                        QueueWork(() => self.AddDevice(instanceId, raiseEvents: true));
+                        bool started = action == Native.CmNotifyActionDeviceInstanceStarted;
+                        QueueWork(() => self.AddDevice(instanceId, raiseEvents: true, started));
                     }
                     break;
                 case Native.CmNotifyActionDeviceRemoveComplete:
@@ -213,8 +232,13 @@ internal sealed unsafe class BluetoothLink : IDisposable
     {
         lock (_lock)
         {
-            if (!_devices.TryGetValue(address, out Entry? entry) || entry.Up == connected)
+            if (_disposed) return;
+            _devices.TryGetValue(address, out Entry? entry);
+            // A fresh HCI report, even one confirming the old state, wins
+            // over an older Windows device snapshot still being read.
+            if (entry == null || entry.Up == connected)
             {
+                if (entry != null) entry.Revision++;
                 Log.Info("link", $"HCI ACL {Mac.Format(address)} {(connected ? "up" : "down")} ({(entry is null ? "not an AAP service device" : "no change")})");
                 return;
             }
@@ -225,21 +249,20 @@ internal sealed unsafe class BluetoothLink : IDisposable
     }
 
     // Links that came up before the radio's HCI registration raised no event, so they are re-checked here.
-    private void AddRadio(string path)
+    private void AddRadio(string path, bool startup = false)
     {
         List<ulong> up = [];
         lock (_lock)
         {
-            if (_disposed || _radioByPath.ContainsKey(path))
+            if (_disposed) return;
+            if (_radioByPath.ContainsKey(path))
             {
+                // The arrival for a recycled path can precede the worker
+                // removing its old handle. Recheck after both have settled.
+                if (!startup) _ = RecoverAsync();
                 return;
             }
-            nint notify = Native.RegisterHandleNotification(path, GCHandle.ToIntPtr(_self), &OnNotify);
-            if (notify != 0)
-            {
-                _radioByPath[path] = notify;
-                _radioByNotify[notify] = path;
-            }
+            bool registered = RegisterRadio(path);
             foreach ((ulong address, Entry entry) in _devices)
             {
                 if (!entry.Up && Query(address, out _))
@@ -248,12 +271,22 @@ internal sealed unsafe class BluetoothLink : IDisposable
                     up.Add(address);
                 }
             }
-            Log.Info("link", $"radio added {path}, HCI notify registered={notify != 0}, links found up: {up.Count}");
+            Log.Info("link", $"radio added {path}, HCI notify registered={registered}, links found up: {up.Count}");
         }
         foreach (ulong address in up)
         {
             LinkChanged?.Invoke(address, true);
         }
+        if (!startup) _ = RecoverAsync();
+    }
+
+    private bool RegisterRadio(string path)
+    {
+        nint notify = Native.RegisterHandleNotification(path, GCHandle.ToIntPtr(_self), &OnNotify);
+        if (notify == 0) return false;
+        _radioByPath[path] = notify;
+        _radioByNotify[notify] = path;
+        return true;
     }
 
     private void RemoveRadio(nint notify)
@@ -281,16 +314,19 @@ internal sealed unsafe class BluetoothLink : IDisposable
         {
             LinkChanged?.Invoke(address, false);
         }
+        _ = RecoverAsync();
     }
 
-    private void AddDevice(string instanceId, bool raiseEvents)
+    private void AddDevice(string instanceId, bool raiseEvents, bool started = false)
     {
         if (!Mac.TryParseInterfacePath(instanceId, out ulong address))
         {
             Log.Warn("link", $"AAP service device without an address: {instanceId}");
             return;
         }
-        bool up;
+        bool up = false;
+        Entry? known;
+        long revision = 0;
         // Queried under the lock: an HCI event racing with startup waits and is applied after the insert.
         lock (_lock)
         {
@@ -298,15 +334,25 @@ internal sealed unsafe class BluetoothLink : IDisposable
             {
                 return;
             }
-            if (_devices.TryGetValue(address, out Entry? known))
+            if (_devices.TryGetValue(address, out known))
             {
-                // Another radio's devnode of a listed device, or the start after the enumeration: nothing changes.
                 known.InstanceIds.Add(instanceId);
-                return;
+                // Enumeration can race the pairing record becoming readable.
+                // An ACL that was already up won't generate another HCI event.
+                if (!started || known.Up) return;
+                revision = known.Revision;
             }
-            up = Query(address, out string name);
-            _devices[address] = new Entry(instanceId, name) { Up = up };
-            Log.Info("link", $"AAP service device {(raiseEvents ? "added" : "present")} {Mac.Format(address)} \"{name}\", link {(up ? "up" : "down")}");
+            else
+            {
+                up = Query(address, out string name);
+                _devices[address] = new Entry(instanceId, name) { Up = up };
+                Log.Info("link", $"AAP service device {(raiseEvents ? "added" : "present")} {Mac.Format(address)} \"{name}\", link {(up ? "up" : "down")}");
+            }
+        }
+        if (known is not null)
+        {
+            Recheck(address, known, revision, readName: true);
+            return;
         }
         if (raiseEvents)
         {
@@ -343,14 +389,17 @@ internal sealed unsafe class BluetoothLink : IDisposable
     }
 
     private static bool Query(ulong address, out string name)
+        => TryQuery(address, out name) == true;
+
+    private static bool? TryQuery(ulong address, out string name, bool readName = true)
     {
         if (!Native.TryFindPairedDevice(address, out nint radio, out Native.BluetoothDeviceInfo info))
         {
             name = string.Empty;
-            return false;
+            return null;
         }
         Native.CloseHandle(radio);
-        name = new string(info.Name);
+        name = readName ? new string(info.Name) : string.Empty;
         return info.Connected != 0;
     }
 
@@ -376,8 +425,9 @@ internal sealed unsafe class BluetoothLink : IDisposable
     {
         // Present AAP service devnodes of the device (one per radio it is paired on).
         public HashSet<string> InstanceIds { get; } = new(StringComparer.OrdinalIgnoreCase) { instanceId };
-        public string Name { get; } = name;
+        public string Name { get; set; } = name;
         public ushort ProductId { get; } = AppleProductId(instanceId);
-        public bool Up { get; set; }
+        public long Revision { get; set; }
+        public bool Up { get; set { field = value; Revision++; } }
     }
 }

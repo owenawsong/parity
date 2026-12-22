@@ -173,9 +173,8 @@ internal static unsafe partial class RadioDriver
         {
             return false;
         }
-        uint port = 0;
-        uint size = sizeof(uint);
-        if (CM_Get_DevNode_Registry_Property(dev, 0x1D /* CM_DRP_ADDRESS: the hub port */, out _, &port, ref size, 0) != 0 || port == 0)
+        uint port = HubPort(dev);
+        if (port == 0)
         {
             return false;
         }
@@ -443,12 +442,7 @@ internal static unsafe partial class RadioDriver
     public static List<string> OtherInstances(string instanceId)
     {
         var ids = new List<string>();
-        string device = instanceId[..instanceId.LastIndexOf('\\')];
-        int function = device.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase);
-        if (function >= 0)
-        {
-            device = device[..function];
-        }
+        string device = DeviceId(instanceId);
         using RegistryKey? key = Registry.LocalMachine.OpenSubKey($@"{EnumKey}\{device}");
         foreach (string instance in key?.GetSubKeyNames() ?? [])
         {
@@ -460,6 +454,84 @@ internal static unsafe partial class RadioDriver
         }
         return ids;
     }
+
+    private static string DeviceId(string instanceId)
+    {
+        string device = instanceId[..instanceId.LastIndexOf('\\')];
+        int function = device.IndexOf("&MI_", StringComparison.OrdinalIgnoreCase);
+        return function >= 0 ? device[..function] : device;
+    }
+
+    private static uint HubPort(uint dev)
+    {
+        uint port = 0;
+        uint size = sizeof(uint);
+        return CM_Get_DevNode_Registry_Property(dev, 0x1D /* CM_DRP_ADDRESS */, out _, &port, ref size, 0) == 0 ? port : 0;
+    }
+
+    /// <summary>Windows' problem code on the virtual radio or one of its USB functions, once it enumerates.</summary>
+    public static uint VirtualAdapterProblem(string instanceId, string? serial, int port)
+    {
+        uint dev;
+        if (serial is not null)
+        {
+            string id = $@"{DeviceId(instanceId)}\{serial}";
+            if (CM_Locate_DevNode(out dev, id, 0) != 0 || !IsVirtual(dev))
+            {
+                return 0;
+            }
+        }
+        else
+        {
+            // Parity preserves a built-in serial. Identify that virtual device by its model, host
+            // controller and attached port without changing the identity of existing Bluetooth endpoints.
+            if (port <= 0)
+            {
+                return 0;
+            }
+            uint? match = null;
+            foreach (string other in OtherInstances(instanceId))
+            {
+                if (CM_Locate_DevNode(out uint node, other, 0) == 0 && IsVirtual(node) && HubPort(node) == port)
+                {
+                    if (match.HasValue)
+                    {
+                        return 0;
+                    }
+                    match = node;
+                }
+            }
+            if (!match.HasValue)
+            {
+                return 0;
+            }
+            dev = match.Value;
+        }
+        uint problem = Problem(dev);
+        if (problem != 0 || CM_Get_Child(out uint child, dev, 0) != 0)
+        {
+            return StartupProblem(problem);
+        }
+        do
+        {
+            if (GetInstanceId(child) is { } id && IsFunction(id))
+            {
+                problem = StartupProblem(Problem(child));
+                if (problem != 0)
+                {
+                    return problem;
+                }
+            }
+        }
+        while (CM_Get_Sibling(out child, child, 0) == 0);
+        return 0;
+
+        static uint Problem(uint node) =>
+            CM_Get_DevNode_Status(out uint status, out uint p, node, 0) == 0 && (status & 0x400 /* DN_HAS_PROBLEM */) != 0 ? p : 0;
+    }
+
+    // CM_PROB_NEED_RESTART and CM_PROB_DISABLED must not trigger a driver recovery.
+    internal static uint StartupProblem(uint problem) => problem is 14 or 22 ? 0 : problem;
 
     /// <summary>Binds the in-box WinUSB driver. Returns whether Windows asked for a restart.</summary>
     public static bool BindWinUsb(string instanceId)
@@ -584,12 +656,10 @@ internal static unsafe partial class RadioDriver
     }
 
     // usbip-win2's virtual devices hang under its UDE host controller (service usbip2_ude).
-    private static bool IsVirtual(string instanceId)
+    private static bool IsVirtual(string instanceId) => CM_Locate_DevNode(out uint dev, instanceId, 0) == 0 && IsVirtual(dev);
+
+    private static bool IsVirtual(uint dev)
     {
-        if (CM_Locate_DevNode(out uint dev, instanceId, 0) != 0)
-        {
-            return false;
-        }
         for (int i = 0; i < 4 && CM_Get_Parent(out uint parent, dev, 0) == 0; i++, dev = parent)
         {
             if (string.Equals(GetService(parent), "usbip2_ude", StringComparison.OrdinalIgnoreCase))

@@ -31,6 +31,40 @@ internal sealed partial class TrayApp
     private readonly string?[] _micStages = new string?[2];
 
     private const string ReleasesUrl = "https://github.com/FPNDev/wpods/releases/";
+    private CancellationTokenSource? _releaseCheck;
+    private ParityRelease? _newRelease;
+    private string _releaseState = "idle";
+
+    private async Task CheckParityReleasesAsync()
+    {
+        if (_releaseCheck != null || _exiting) return;
+        using var cancel = new CancellationTokenSource();
+        _releaseCheck = cancel;
+        _newRelease = null;
+        _releaseState = "checking";
+        SendUpdate();
+        try
+        {
+            var release = await ParityReleases.LatestAsync(_prefs.IncludePreviewReleases, cancel.Token);
+            if (cancel.IsCancellationRequested || _exiting) return;
+            Version installed = typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0, 0);
+            if (release != null && ParityReleases.IsNewer(release, installed))
+            {
+                _newRelease = release;
+                _releaseState = "available";
+            }
+            else _releaseState = release == null ? "empty" : "current";
+        }
+        catch (Exception error) when (error is System.Net.Http.HttpRequestException or JsonException or OperationCanceledException or IOException)
+        {
+            _releaseState = "failed";
+        }
+        finally
+        {
+            _releaseCheck = null;
+            SendUpdate();
+        }
+    }
 
     private void OnMainMessage(WebPane pane, PageMessage m)
     {
@@ -39,7 +73,7 @@ internal sealed partial class TrayApp
             return;
         }
         // Volume drags and compact layout transitions may send per-frame updates.
-        if (m.Type is not ("previewMixerVolume" or "previewOnboardEq" or "previewPcEq" or "fitCompactHeight"))
+        if (m.Type is not ("previewMixerVolume" or "previewOnboardEq" or "previewPcEq" or "fitCompactHeight" or "setOutputVolume"))
         {
             Log.Info("ui", "main command " + Describe(m));
         }
@@ -64,6 +98,12 @@ internal sealed partial class TrayApp
                 break;
             case "readPulseFeed":
                 SendPulseFeed();
+                break;
+            case "readDeviceFeed":
+                SendDeviceFeed();
+                break;
+            case "setDeviceFeed" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                ConfigureDeviceFeed(m.Value.GetBoolean());
                 break;
             case "setPulseFeed" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 ConfigurePulseFeed(m.Value.GetBoolean());
@@ -119,11 +159,19 @@ internal sealed partial class TrayApp
             case "usePairOutput" when id != 0:
                 UsePairOutput(id);
                 break;
+            case "setOutputVolume" when id != 0 && m.Request > 0 && m.ConnectionId > 0 &&
+                m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetInt32(out int outputVolume) && outputVolume is >= 0 and <= 100:
+                ChangeOutputVolume(id, m.ConnectionId, m.Request, level: outputVolume);
+                break;
+            case "setOutputMute" when id != 0 && m.Request > 0 && m.ConnectionId > 0 &&
+                m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                ChangeOutputVolume(id, m.ConnectionId, m.Request, muted: m.Value.GetBoolean());
+                break;
             case "readWindowsSpatial" or "openWindowsSpatial" when id != 0 && m.Request > 0:
                 RequestWindowsSpatial(id, m.Request, m.Type == "openWindowsSpatial");
                 break;
             case "watchSpotifyRoom":
-                WatchSpotifyRoom(id, m.Value.ValueKind == JsonValueKind.True);
+                WatchSpotifyRoom(id, m.Value.ValueKind == JsonValueKind.True, m.DiagramVisible ?? true);
                 break;
             case "testSpatialSpeakers" when id != 0 && _spotifySession?.Address == id && _spotifyRoomViewer == id:
                 _spotify?.TestSpeakers();
@@ -146,6 +194,11 @@ internal sealed partial class TrayApp
                 break;
             case "setSpeakerAngle" when m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetInt32(out int angle) && angle is 20 or 30 or 55:
                 SetSpatialRenderPrefs(angle: angle);
+                break;
+            case "setSpatialImmersion" when UiPrefs.ParseSpatialImmersion(m.Name) is { } immersion:
+                SavePrefs(_prefs with { SpatialImmersion = immersion });
+                _spotify?.SetImmersion(_prefs.SpatialImmersion);
+                SendSpotify();
                 break;
             case "setSpatialLevel" when m.Name is "soft" or "matched" or "boost":
                 SetSpatialRenderPrefs(level: m.Name);
@@ -202,6 +255,9 @@ internal sealed partial class TrayApp
             case "startHeadMotion" when id != 0:
                 StartHeadMotion(id, m.Name == "playback");
                 break;
+            case "alignHeadMotion" when id != 0 && m.Name is "start" or "cancel":
+                AlignHeadMotion(id, m.Request, m.Name == "start");
+                break;
             case "stopHeadMotion" when _headMotionTest is { SpatialRequest: 0 }:
                 StopGesturePractice();
                 break;
@@ -222,7 +278,11 @@ internal sealed partial class TrayApp
             case "watchMicSetup" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 _micSetupRequested = m.Value.GetBoolean();
                 _micWatchRequest = m.Request;
+                _micWatchCalls = m.Name == "calls";
                 UpdateMicSetupWatch();
+                break;
+            case "setMicMeterSource" when _micSetupRequested && _micWatchRequest == m.Request:
+                _micWatchCalls = m.Name == "calls";
                 break;
             case "watchHeadphoneLevel" when id != 0 && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 WatchHeadphoneLevel(pane, id, m.Request, m.Value.GetBoolean());
@@ -236,10 +296,12 @@ internal sealed partial class TrayApp
                 break;
 #endif
             case "recordMicCheck":
-                RecordMicCheck(pane, m.Id, m.Name, m.Request);
+                RecordMicCheck(pane, m.Id, m.Name, m.Request, m.TrackId);
                 break;
-            case "useAirPodsForCalls" when m.Id is not null:
-                UseAirPodsForCalls(m.Id);
+            case "useAirPodsForCalls" when m.Id is not null && m.Id == _micSetupWatch?.Target?.Id:
+            case "chooseCallsInput" when m.Id is not null:
+            case "undoCallsInput" when m.Id is not null:
+                ChooseCallsInput(m.Id, m.Name, m.Request, m.Type == "undoCallsInput");
                 break;
             case "openMicrophonePrivacy":
                 Launch("ms-settings:privacy-microphone");
@@ -253,8 +315,8 @@ internal sealed partial class TrayApp
                     cancellingWatch.StopCheck("idle");
                 break;
             case "setMicSamplePlayback" when m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetInt32(out int playbackRevision) &&
-                m.PositionMs is >= 0 and <= MicCheck.DurationMs && m.Name is "play" or "pause":
-                SetMicSamplePlayback(pane, m.Request, playbackRevision, (int)m.PositionMs.Value, m.Name == "play", m.Id);
+                m.PositionMs is >= 0 and <= MicCheck.DurationMs && m.Name is "play" or "pause" or "channels":
+                SetMicSamplePlayback(pane, m.Request, playbackRevision, (int)m.PositionMs.Value, m.Name, m.Id);
                 break;
             case "startListenMonitor" when m.Id is not null && m.Value.ValueKind == JsonValueKind.Number &&
                 m.Value.TryGetInt32(out int monitorLevel):
@@ -272,6 +334,9 @@ internal sealed partial class TrayApp
                 break;
             case "openSoundSettings":
                 Launch("ms-settings:sound");
+                break;
+            case "openVolumeMixer":
+                Launch("ms-settings:apps-volume");
                 break;
             case "ready":
                 if (_mainShown)
@@ -291,17 +356,14 @@ internal sealed partial class TrayApp
             case "reconnect" when id != 0:
                 Disconnect(id, reconnect: true);
                 break;
-            case "setListeningMode" when MessageWriter.TryParse(m.Mode, out ListeningMode mode):
-                if (m.Request > 0 && id != 0)
-                {
-                    SetPageListeningMode(pane, id, m.Request, mode);
-                }
-                else
-                {
-                    RunCommand((s, ct) => s.SetListeningModeAsync(mode, ct), Dirty.ListeningMode);
-                }
+            case "setListeningMode" when m.Request > 0 && id != 0 && MessageWriter.TryParse(m.Mode, out ListeningMode mode):
+                if (_connections.Session is { } modeSession && modeSession.Address == id &&
+                    modeSession.ConnectionId == m.ConnectionId)
+                    SetPageListeningMode(pane, modeSession, m.Request, mode);
                 break;
             case "setToggle" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                if (m.Id is not null && (id == 0 || _connections.Session is not { } target ||
+                    target.Address != id || target.ConnectionId != m.ConnectionId)) break;
                 Toggle(m.Name, m.Value.GetBoolean());
                 break;
             case "setHeartRate" when m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
@@ -348,7 +410,9 @@ internal sealed partial class TrayApp
             }
             case "setAdaptiveStrength" when id != 0 && m.Request > 0
                 && m.Value.ValueKind == JsonValueKind.Number && m.Value.TryGetByte(out byte strength) && strength <= 100:
-                QueueAdaptiveStrength(new(pane, id, strength, m.Request));
+                if (_connections.Session is { } adaptiveSession && adaptiveSession.Address == id &&
+                    adaptiveSession.ConnectionId == m.ConnectionId)
+                    QueueAdaptiveStrength(new(pane, adaptiveSession, strength, m.Request));
                 break;
             case "setHostSetting" when id != 0:
                 SetHostSetting(id, m.Name, m.Value);
@@ -417,6 +481,20 @@ internal sealed partial class TrayApp
                 SendLayoutPrefs();
                 break;
             }
+            case "setTrayArtwork" when AppIdentity.IsPairside && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                SavePrefs(_prefs with { LargeTrayArtwork = m.Value.GetBoolean() });
+                SendLayoutPrefs();
+                break;
+            case "setOverviewPlayer" when AppIdentity.IsPairside && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                SavePrefs(_prefs with { HideOverviewPlayer = !m.Value.GetBoolean() });
+                SendLayoutPrefs();
+                break;
+            case "setQuickControls" when AppIdentity.IsPairside && m.Value.ValueKind == JsonValueKind.Number &&
+                m.Value.TryGetInt32(out int shortcuts) && shortcuts is >= 0 and <= 63:
+                SavePrefs(_prefs with { QuickControls = shortcuts, QuickAudioConfigured = true });
+                SendLayoutPrefs();
+                if (_mainCompact) UpdateNowPlayingWatch();
+                break;
             case "setSidebarOrder" when AppIdentity.IsPairside && m.Ids is { Length: 5 } pages &&
                 pages.Distinct().Count() == pages.Length && pages.All(p => p is "audioMotion" or "spatialAudio" or "pulse" or "controls" or "micSetup"):
                 SavePrefs(_prefs with { SidebarOrder = pages });
@@ -479,18 +557,35 @@ internal sealed partial class TrayApp
             case "setAutoUpdate" when !AppIdentity.IsPairside && m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
                 _service.SetAutoUpdate(m.Value.GetBoolean());
                 break;
+            case "setReleasePreviews" when AppIdentity.IsPairside && _releaseCheck == null &&
+                m.Value.ValueKind is JsonValueKind.True or JsonValueKind.False:
+                SavePrefs(_prefs with { IncludePreviewReleases = m.Value.GetBoolean() });
+                _newRelease = null;
+                _releaseState = "idle";
+                SendUpdate();
+                break;
+            case "checkUpdate" when AppIdentity.IsPairside:
+                _ = CheckParityReleasesAsync();
+                break;
             case "checkUpdate" when !AppIdentity.IsPairside:
                 _service.CheckUpdate();
                 break;
             case "updateNow" when !AppIdentity.IsPairside:
                 _service.UpdateNow();
                 break;
-            case "dismissUpdate" when _service.Update.Available is { Length: > 0 } available:
+            case "dismissUpdate" when !AppIdentity.IsPairside && _service.Update.Available is { Length: > 0 } available:
                 // Hidden for this version only; a newer version shows the note again.
                 SavePrefs(_prefs with { DismissedUpdate = available });
                 SendUpdate();
                 break;
-            case "openReleaseNotes" when _service.Update.NotesUrl.StartsWith(ReleasesUrl, StringComparison.OrdinalIgnoreCase):
+            case "openIssueForm" when AppIdentity.IsPairside:
+                // Never send a report, model, or connection details to the browser.
+                Launch("https://github.com/owenawsong/parity/issues/new/choose");
+                break;
+            case "openReleaseNotes" when AppIdentity.IsPairside && _newRelease is { } published:
+                Launch(published.Page);
+                break;
+            case "openReleaseNotes" when !AppIdentity.IsPairside && _service.Update.NotesUrl.StartsWith(ReleasesUrl, StringComparison.OrdinalIgnoreCase):
                 Launch(_service.Update.NotesUrl);
                 break;
             case "openAddDevice":
@@ -522,7 +617,8 @@ internal sealed partial class TrayApp
                 break;
             case "fitCompactHeight" when _mainShown && _mainCompact && m.Height > 0:
             {
-                _compactHeightDip = Math.Clamp(m.Height + 2 * MainWindow.ResizeStripDip, 88, 640);
+                // Leave room for a third switch and both audio rows at larger text sizes.
+                _compactHeightDip = Math.Clamp(m.Height + 2 * MainWindow.ResizeStripDip, 88, 720);
                 Rectangle bounds = CompactBounds();
                 if (bounds != main.Bounds)
                 {
@@ -609,6 +705,7 @@ internal sealed partial class TrayApp
 
     private async void Connect(ulong address)
     {
+        _movePlayback?.Cancel();
         if (await ConnectCoreAsync(address) is { } failure)
         {
             SendToast(failure, address);
@@ -724,6 +821,7 @@ internal sealed partial class TrayApp
 
     private void Cancel(ulong address)
     {
+        _movePlayback?.Cancel();
         if (!_connecting.Contains(address))
         {
             if (_nearby.Offers.Any(offer => offer.Address == address && offer.State == OfferState.Connecting))
@@ -758,6 +856,7 @@ internal sealed partial class TrayApp
 
     private async Task<bool> DisconnectCoreAsync(ulong address)
     {
+        _movePlayback?.Cancel();
         if (_connections.Session?.Address != address) return true;
         await _mic.StopStreamAsync();
         if (_connections.Session?.Address != address) return true;
@@ -855,15 +954,15 @@ internal sealed partial class TrayApp
         return false;
     }
 
-    private sealed record PageModeRequest(WebPane Pane, AapSession? Session, ulong Address, int Request, ListeningMode Mode);
+    private sealed record PageModeRequest(WebPane Pane, AapSession Session, int Request, ListeningMode Mode);
     private PageModeRequest? _queuedPageMode;
     private TaskCompletionSource? _pageModesFlushed;
 
     // Dispatch the first selection immediately. During a burst keep one queued selection and give the
     // previous write a bounded time to report, so the buds receive fewer intermediate modes.
-    private async void SetPageListeningMode(WebPane pane, ulong address, int request, ListeningMode mode)
+    private async void SetPageListeningMode(WebPane pane, AapSession session, int request, ListeningMode mode)
     {
-        _queuedPageMode = new(pane, _connections.Session, address, request, mode);
+        _queuedPageMode = new(pane, session, request, mode);
         if (_pageModesFlushed is not null) return;
         var flushed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         _pageModesFlushed = flushed;
@@ -871,27 +970,27 @@ internal sealed partial class TrayApp
         {
             while (_queuedPageMode is { } waiting)
             {
-                if (waiting.Session is { } previous && _connections.Session == previous && previous.Address == waiting.Address)
-                    await previous.WaitForListeningModeDispatchAsync();
+                if (_connections.Session == waiting.Session)
+                    await waiting.Session.WaitForListeningModeDispatchAsync();
                 // A newer selection can replace the queued one while waiting for the previous report.
                 PageModeRequest next = _queuedPageMode!;
                 _queuedPageMode = null;
+                AapSession target = next.Session;
                 bool written = false;
-                if (next.Pane == _main?.Pane && next.Session is { } session && session.Address == next.Address
-                    && _connections.Session == session && session.State.Status == SessionStatus.Ready)
+                if (next.Pane == _main?.Pane && _connections.Session == target && target.State.Status == SessionStatus.Ready)
                 {
                     using var timeout = new CancellationTokenSource(CommandTimeout);
-                    try { written = await session.SetListeningModeAsync(next.Mode, timeout.Token); }
+                    try { written = await target.SetListeningModeAsync(next.Mode, timeout.Token); }
                     catch (Exception e) when (e is OperationCanceledException or InvalidOperationException)
                     {
                         Log.Warn("ui", $"listening mode write failed: {e.Message}");
                     }
                 }
-                if (_queuedPageMode is not null || _main?.Pane != next.Pane || !next.Pane.Ready) continue;
-                if (!written && next.Session is not null && _connections.Session == next.Session && next.Session.Address == next.Address
-                    && next.Session.State.ReportedListeningMode != next.Mode)
-                    SendToast("noResponse", next.Address);
-                ReplyPageListeningMode(next.Pane, next.Address, next.Request);
+                if (_queuedPageMode is not null || _main?.Pane != next.Pane || !next.Pane.Ready ||
+                    _connections.Session != target) continue;
+                if (!written && target.State.ReportedListeningMode != next.Mode)
+                    SendToast("noResponse", target.Address);
+                ReplyPageListeningMode(next.Pane, target, next.Request);
             }
         }
         finally
@@ -901,23 +1000,17 @@ internal sealed partial class TrayApp
         }
     }
 
-    private void ReplyPageListeningMode(WebPane pane, ulong address, int request)
+    private void ReplyPageListeningMode(WebPane pane, AapSession session, int request)
     {
         var w = _writer.Begin("listeningMode");
-        w.WriteString("id", Mac.Format(address));
+        w.WriteString("id", Mac.Format(session.Address));
+        w.WriteNumber("connectionId", session.ConnectionId);
         w.WriteNumber("request", request);
-        if (_connections.ShownSession is { } current && current.Address == address)
-        {
-            MessageWriter.WriteListeningMode(w, current.State);
-        }
-        else
-        {
-            w.WriteNull("listeningMode");
-        }
+        MessageWriter.WriteListeningMode(w, session.State);
         pane.Post(_writer.End());
     }
 
-    private sealed record AdaptiveRequest(WebPane Pane, ulong Address, byte Strength, int Request);
+    private sealed record AdaptiveRequest(WebPane Pane, AapSession Session, byte Strength, int Request);
     private AdaptiveRequest? _pendingAdaptive;
     private bool _applyingAdaptive;
 
@@ -937,7 +1030,7 @@ internal sealed partial class TrayApp
                 _pendingAdaptive = null;
                 string status = await ApplyAdaptiveStrengthAsync(applying);
                 if ((status is "confirmed" or "unconfirmed") && _pendingAdaptive is { } pending
-                    && pending.Address == applying.Address && pending.Strength == applying.Strength)
+                    && pending.Pane == applying.Pane && pending.Session == applying.Session && pending.Strength == applying.Strength)
                 {
                     applying = pending;
                     _pendingAdaptive = null;
@@ -956,6 +1049,7 @@ internal sealed partial class TrayApp
 
     private async Task<string> ApplyAdaptiveStrengthAsync(AdaptiveRequest request)
     {
+        if (!IsCurrentAdaptiveRequest(request)) return "failed";
         string status = "failed";
         using var wait = new CancellationTokenSource(TimeSpan.FromSeconds(6));
         try
@@ -964,9 +1058,9 @@ internal sealed partial class TrayApp
             // write to finish before checking the physical session's mode.
             if (_pageModesFlushed is { } switching)
                 await switching.Task.WaitAsync(wait.Token);
-            if (_main?.Pane == request.Pane && _connections.Session is { } session && session.Address == request.Address)
+            if (IsCurrentAdaptiveRequest(request) && request.Session.State.Status == SessionStatus.Ready)
             {
-                var (sent, confirmed) = await session.SetAdaptiveStrengthAsync(request.Strength, wait.Token);
+                var (sent, confirmed) = await request.Session.SetAdaptiveStrengthAsync(request.Strength, wait.Token);
                 // Many firmwares only report the new balance on a later settings snapshot. Keep the
                 // control session alive; reattaching here interrupted gestures and unrelated writes.
                 status = confirmed ? "confirmed" : sent ? "unconfirmed" : "failed";
@@ -981,19 +1075,20 @@ internal sealed partial class TrayApp
 
     private void SendAdaptiveStrengthResult(AdaptiveRequest request, string status)
     {
-        if (_main?.Pane == request.Pane && request.Pane.Ready)
+        if (IsCurrentAdaptiveRequest(request) && request.Pane.Ready)
         {
-            if (_connections.ShownSession is { } current && current.Address == request.Address && MainLive)
-            {
-                SendStateDeltas(Dirty.Settings, current, force: true);
-            }
+            if (MainLive) SendStateDeltas(Dirty.Settings, request.Session, force: true);
             var w = _writer.Begin("adaptiveStrengthResult");
-            w.WriteString("id", Mac.Format(request.Address));
+            w.WriteString("id", Mac.Format(request.Session.Address));
+            w.WriteNumber("connectionId", request.Session.ConnectionId);
             w.WriteNumber("request", request.Request);
             w.WriteString("status", status);
             request.Pane.Post(_writer.End());
         }
     }
+
+    private bool IsCurrentAdaptiveRequest(AdaptiveRequest request) =>
+        _main?.Pane == request.Pane && _connections.Session == request.Session;
 
     // ---- Host settings and app prefs ----
 
@@ -1146,6 +1241,7 @@ internal sealed partial class TrayApp
     {
         string status = sent ? "sent" : "failed";
         Log.Info("aap", $"onboard EQ result: {status}");
+        _connections.Timeline.Record(address, sent ? ConnectionEvent.EqSent : ConnectionEvent.EqFailed);
         if (_main?.Pane != pane || !pane.Ready) return;
         var w = _writer.Begin("onboardEqResult");
         w.WriteString("id", Mac.Format(address));
@@ -1329,12 +1425,22 @@ internal sealed partial class TrayApp
         UpdateInfo u = AppIdentity.IsPairside ? UpdateInfo.Unknown with { Auto = false } : _service.Update;
         Version app = typeof(TrayApp).Assembly.GetName().Version ?? new Version(0, 0, 0);
         w.WriteStartObject("update");
-        w.WriteString("version", u.Installed.Length > 0 ? u.Installed : app.ToString(3));
+        w.WriteString("version", u.Installed.Length > 0 ? u.Installed : app.ToString(app.Revision > 0 ? 4 : 3));
         w.WriteString("available", u.Available.Length > 0 ? u.Available : null);
         w.WriteString("status", MessageWriter.Camel(u.Status));
         w.WriteBoolean("checked", u.Checked);
         w.WriteBoolean("auto", u.Auto);
         w.WriteBoolean("managedExternally", AppIdentity.IsPairside);
+        if (AppIdentity.IsPairside)
+        {
+            // Keep this out of the upstream automatic installer and its dashboard banner.
+            w.WriteString("serviceVersion", _service.Snapshot().Version);
+            w.WriteBoolean("includePreviews", _prefs.IncludePreviewReleases);
+            w.WriteString("releaseState", _releaseState);
+            w.WriteString("releaseVersion", _newRelease?.Version);
+            w.WriteString("releaseSummary", _newRelease?.Summary);
+            w.WriteBoolean("releasePreview", _newRelease?.Preview == true);
+        }
         w.WriteString("dismissed", _prefs.DismissedUpdate);
         w.WriteEndObject();
     }

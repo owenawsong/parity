@@ -84,6 +84,9 @@ internal sealed class Localization
             }
         }
         labels["app.name"] = AppIdentity.Name;
+        // Identify which service the desktop actually targets. This does not
+        // claim that the service is installed, running, or at a given version.
+        labels["about.serviceName"] = BluetoothServiceIdentity.ServiceName;
         if (AppIdentity.IsPairside)
         {
             // Keep the upstream project and service names in their legal and service messages.
@@ -94,6 +97,7 @@ internal sealed class Localization
                     key.StartsWith("adapter.", StringComparison.Ordinal) ||
                     key.StartsWith("hotkeys.", StringComparison.Ordinal) ||
                     key.StartsWith("update.", StringComparison.Ordinal) ||
+                    (key == "legal.adapterBody" && BluetoothServiceIdentity.IsParity) ||
                     key is "tray.open" or "tray.quit" or "legal.firstRunBody" or "legal.notAppleBody" or
                         "legal.trademarksBody" or "legal.ownFeaturesTitle" or "legal.ownFeaturesBody" or
                         "legal.thirdPartyBody" or "legal.warrantyBody" ||

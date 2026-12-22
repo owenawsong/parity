@@ -1,8 +1,9 @@
 import { setAttr, setHidden, setText } from '../dom';
 import { caseAge, CASE_BROADCAST_FRESH_MS } from '../components/batteryReadings';
+import { deviceArtwork } from '../hardwareArt';
 import { post } from '../host';
 import { t } from '../i18n';
-import { Glyph } from '../icons';
+import { Icon } from '../icons';
 import { current, live as liveState, store } from '../state';
 import type { Page } from './page';
 
@@ -14,6 +15,8 @@ export const createCaseFinder = (): Page => {
   let card!: HTMLElement;
   let status!: HTMLHeadingElement;
   let details!: HTMLSpanElement;
+  let trend!: HTMLSpanElement;
+  let trendLabel!: HTMLSpanElement;
   let lastHeard!: HTMLSpanElement;
   let bars!: HTMLDivElement;
   let help!: HTMLParagraphElement;
@@ -26,35 +29,36 @@ export const createCaseFinder = (): Page => {
   const art = document.createElement('img');
   art.className = 'wp-case-finder__art';
   art.alt = '';
-  const hardware = <Glyph name="case-pro" class="wp-case-finder__art" />;
   const el = (
-    <div class="wp-page wp-preferences wp-preferences--stack">
+    <div class="wp-page wp-preferences wp-preferences--stack wp-finder-page">
       <section class="wp-list wp-case-finder" ref={card}>
         <p class="wp-case-finder__name" ref={name} />
         {art}
-        {hardware}
         <h2 class="wp-case-finder__status" role="status" ref={status} />
         <div class="wp-case-finder__bars" aria-hidden="true" ref={bars} />
+        <span class="wp-case-trend" role="status" ref={trend} hidden>
+          <Icon name="arrow-up" /><span ref={trendLabel} />
+        </span>
         <div class="wp-case-finder__telemetry">
           <span class="wp-case-finder__details" ref={details} />
           <span class="wp-case-finder__age" ref={lastHeard} />
         </div>
+        <p class="wp-case-finder__help" ref={help} />
       </section>
       <div class="wp-list wp-case-finder__battery" ref={battery} hidden>
+        <Icon name="battery" />
         <div><strong l:text="finder.caseBattery" /><span ref={batterySource} /></div>
         <span ref={batteryLevel} />
       </div>
-      <p class="wp-case-finder__help" ref={help} />
     </div>
   ) as HTMLDivElement;
   bars.append(...segments);
 
   const render = (): void => {
     const d = current();
-    const caseArt = d?.model === 'AirPods Pro 3' ? PRO3_HOME_ART?.case : undefined;
+    const caseArt = d ? deviceArtwork(d).case : undefined;
     setAttr(art, 'src', caseArt ?? null);
     setHidden(art, !caseArt);
-    setHidden(hardware as SVGElement, !!caseArt);
     const sample = store.caseSignal?.id === d?.id ? store.caseSignal : null;
     const dbm = sample?.dbm ?? null;
     const age = sample?.age ?? null;
@@ -74,7 +78,13 @@ export const createCaseFinder = (): Page => {
     }
     setAttr(card, 'data-signal', state);
     setText(name, d?.name || d?.model || '');
-    setText(status, t(`finder.${live && sample?.trend ? sample.trend : state}`));
+    setText(status, t(`finder.${state}`));
+    const movement = live ? sample?.trend : undefined;
+    setHidden(trend, !movement);
+    if (movement) {
+      setText(trendLabel, t(`finder.${movement}`));
+      setAttr(trend, 'data-trend', movement);
+    }
     setHidden(details, !note);
     setText(details, note);
     setText(lastHeard, heard);

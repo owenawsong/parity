@@ -28,6 +28,9 @@ export type Page = {
   el: HTMLDivElement;
   anchors?: Record<string, HTMLElement>;
   sections: Partial<Record<Section, () => void>>;
+  /** When a full redraw already covers several incremental handlers, run it once on entry. */
+  renderAll?: () => void;
+  initialFocus?: HTMLElement;
   returnFocus?: (from: PageName, previousFocus: HTMLElement | null) => HTMLElement | null;
   enter?: () => void;
   leave?: () => void;

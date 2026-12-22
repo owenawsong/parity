@@ -7,6 +7,7 @@ export type MediaTimeline = {
   canSeek: boolean; rate: number; observedAtMs: number;
 };
 export type NowPlayingMedia = {
+  wearPause?: {deviceId: DeviceId; state: 'paused' | 'expired'; untilMs: number} | null;
   trackId: string;
   id: string;
   title: string;
@@ -53,26 +54,41 @@ export type Capability =
 export type ConnectionEvent = {
   kind: 'linkUp' | 'linkDown' | 'controlsOpening' | 'controlsReady' | 'controlsUnavailable' |
     'controlsClosed' | 'handshakeTimedOut' | 'retriesExhausted' |
-    'trackingReady' | 'motionMissing' | 'calibrationTimedOut' | 'motionInterrupted';
+    'trackingReady' | 'motionMissing' | 'calibrationTimedOut' | 'motionInterrupted' |
+    'uncertainPlayer' | 'noPlayer' | 'pauseSkipped' | 'pause' | 'manualPause' | 'sleepPause' | 'resume' |
+    'outputChanged' | 'trackChanged' | 'playDeclined' | 'resumeSkipped' | 'expired' | 'call' |
+    'unavailable' | 'micOn' | 'micStop' | 'micOff' | 'micFailed' | 'eqSent' | 'eqFailed';
   time: number;
   ageSeconds: number;
   count: number;
 };
+export type SpatialPlaybackSummary = { shortGaps: number; discardedFrames: number };
 export type ConnectionCheck = {
   type: 'connectionCheck';
   request: number;
   service: 'restart' | 'running' | 'native' | 'offline' | 'appOnly' | 'conflict' | 'missingBridge' | 'unsupported' | 'noAdapter' | 'checking';
   serviceVersion: string;
+  serviceProvider?: 'WPods' | 'Parity';
+  adapter?: string;
+  windowsBuild?: number;
+  stereoRestart?: {
+    stage: 'Pending' | 'Accepted' | 'Media' | 'NoMedia' | 'Refused' | 'TimedOut' | 'Interrupted' | 'Skipped' | 'InvalidReply';
+    ageSeconds: number;
+    elapsedMs: number;
+  };
   connected: boolean;
   discovery?: 'pairFirst' | 'connectFirst' | 'watching' | 'legacy' | 'waiting';
   knownEndpoints: boolean;
   playback: string | null;
   callInput: string | null;
+  callInputKind?: 'handsFree' | 'stereo' | 'other';
   callOutput: string | null;
   endpoints?: { playback: boolean; callInput: boolean; callOutput: boolean };
   callMuted?: boolean;
   spatialDevice?: boolean;
   virtualDefaultOutsideParity?: boolean;
+  playbackOnPair?: boolean;
+  playbackSilence?: 'muted' | 'zeroVolume';
   events?: ConnectionEvent[];
 };
 export type Conn =
@@ -184,6 +200,7 @@ export type OnboardEq = { enabled: boolean; low: number; mid: number; high: numb
 export type EqResult = { id: DeviceId; request: number; status: 'sent' | 'failed' };
 export type SpatialSource = 'windowsMix' | 'spotify' | 'mediaPlayer' | 'vlc' | 'appleMusic' | `app-${string}`;
 export type SpotifyMode = 'stereo' | 'fixed' | 'tracked';
+export type SpatialImmersion = 'subtle' | 'natural' | 'spacious';
 export type SpatialLevel = 'soft' | 'matched' | 'boost';
 export type SpotifySpatialStatus = 'idle' | 'starting' | 'playing' | 'waiting' | 'calibrating' | 'noMotion' | 'trackingMic' |
   'trackingWear' | 'recoveringMotion' |
@@ -198,6 +215,8 @@ export type HeadMotion = {
   mediaResult?: 'transparency' | 'noiseCancellation' | 'modeUnavailable' | 'playing' | 'paused' | 'skipped' | 'previous' | 'previousUnavailable' | 'actionUnavailable' | 'nextUnavailable' | 'noPlayback' | null;
   // Practice detector displacements from neutral. Positive pitch means chin up.
   playback: boolean; practicing?: boolean; count: number; pitch: number; yaw: number;
+  practiceId?: number;
+  alignment?: 'center' | 'lift' | 'return' | 'saved' | 'retry' | 'unsaved';
 };
 export type ToggleName =
   | 'earDetection'
@@ -241,6 +260,12 @@ export type UpdateInfo = {
   checked: boolean;
   auto: boolean;
   managedExternally?: boolean;
+  serviceVersion?: string;
+  includePreviews?: boolean;
+  releaseState?: 'idle' | 'checking' | 'current' | 'empty' | 'failed' | 'available';
+  releaseVersion?: string | null;
+  releaseSummary?: string | null;
+  releasePreview?: boolean;
   dismissed: string | null;
 };
 type OfferState = 'offer' | 'connecting' | 'autoConnecting' | 'connected' | 'failed';
@@ -258,6 +283,9 @@ type LayoutPrefs = {
   popupSeparateBatteries?: boolean;
   reduceMotion?: boolean;
   sidebarOrder?: string[];
+  quickControls?: number;
+  largeTrayArtwork?: boolean;
+  hideOverviewPlayer?: boolean;
   autoConnectDevices?: DeviceId[];
   maxFinishes?: Record<DeviceId, string>;
 };
@@ -304,6 +332,7 @@ export type HotkeyAction =
   | 'lowLatencyMic.on'
   | 'lowLatencyMic.off'
   | 'connection.on'
+  | 'connection.playback'
   | 'connection.off'
   | 'handsFree.on'
   | 'handsFree.off'
@@ -314,6 +343,7 @@ export type HotkeyAction =
   | 'mediaAssist.on'
   | 'mediaAssist.off'
   | 'spatial.recenter'
+  | 'window.quick'
   | 'window.toggle';
 export type HotkeyStatus = 'ok' | 'toggle' | 'conflict' | 'taken' | 'reserved';
 // vk: Windows virtual-key code; mods: Alt 1, Ctrl 2, Shift 4, Win 8. `char` labels layout-dependent punctuation keys.
@@ -376,6 +406,7 @@ export type MicSetup = MicSignal & {
   activeInputs?: { app: string; input: string; onAirPods?: boolean; onCallsDefault?: boolean }[];
   callsInput: string | null;
   callsId: string | null;
+  undoInput?: string | null;
   targetId: string | null;
   settingDefault: boolean;
   routeError: string | null;
@@ -404,11 +435,13 @@ export type MicCheck = {
 };
 export type MicSamplePlayback = { request: number; revision: number; positionMs: number; playing: boolean; failed: boolean };
 export type CaseSignal = { id: DeviceId; dbm: number | null; age: number | null; source?: 'case' | 'earbuds'; trend?: 'stronger' | 'weaker' };
-type AdaptiveStrengthReply = { id: DeviceId; request: number; status: 'confirmed' | 'unconfirmed' | 'failed' | 'different' };
-export type AdaptiveStrengthResult =
-  | (Omit<AdaptiveStrengthReply, 'status'> & { status: 'confirmed' })
-  | { id: DeviceId; request: number; status: 'pending' | 'failed'; value: number }
-  | { id: DeviceId; request: number; status: 'unconfirmed' | 'different'; value: number; reportedValue: number | null };
+type AdaptiveStrengthRequest = { id: DeviceId; connectionId: number; request: number };
+type AdaptiveStrengthReply = AdaptiveStrengthRequest & { status: 'confirmed' | 'unconfirmed' | 'failed' | 'different' };
+export type AdaptiveStrengthResult = AdaptiveStrengthRequest & (
+  | { status: 'confirmed' }
+  | { status: 'pending' | 'failed'; value: number }
+  | { status: 'unconfirmed' | 'different'; value: number; reportedValue: number | null }
+);
 
 export type ConnectionActivity = { day: string; devices: Record<DeviceId, (number | null)[]> };
 export type PulsePoint = {time: number; bpm: number};
@@ -455,7 +488,7 @@ export type BatteryPoint = {
   charging: boolean | null; source: 'device' | 'case' | 'nearby' | 'saved'; chargedAt: number | null;
 };
 export type BatteryHistory = {
-  type: 'batteryHistory'; id: DeviceId; part: BatteryPart; enabled: boolean; target: number; saveFailed?: boolean; points: BatteryPoint[];
+  type: 'batteryHistory'; id: DeviceId; part: BatteryPart; enabled: boolean; target: number; bothTarget?: number; saveFailed?: boolean; points: BatteryPoint[];
   otherBudPoints?: BatteryPoint[] | null;
 };
 export type AppleHeadphoneHistory = {
@@ -472,9 +505,10 @@ export type HostToMain =
   | PulseLive | PulseLibrary | PulseDetail | PulseWindow
   | HeadphoneLevel | AcousticLevel | AcousticCalibration | PcEqState
   | ConnectionCheck
+  | { type: 'spatialPlaybackSummary'; id: DeviceId; summary: SpatialPlaybackSummary | null }
   | ({ type: 'connectionActivity' } & ConnectionActivity)
   | { type: 'mediaTimeline'; id: string; trackId: string; timeline: MediaTimeline | null }
-  | { type: 'outputRoute'; id: DeviceId; otherOutput: string | null; defaultOutput: { name: string | null; onPair?: boolean; silence?: 'muted' | 'zeroVolume' } | null; action?: 'idle' | 'switching' | 'settings' }
+  | { type: 'outputRoute'; id: DeviceId; otherOutput: string | null; defaultOutput: { name: string | null; onPair?: boolean; silence?: 'muted' | 'zeroVolume'; volume?: number; muted?: boolean; volumeToken?: number } | null; action?: 'idle' | 'switching' | 'settings' }
   | { type: 'nowPlaying'; media: NowPlayingMedia | null; unavailable?: boolean }
   | ({ type: 'micSetup' } & MicSetup)
   | ({ type: 'micSignal'; watchRequest: number } & MicSignal)
@@ -485,11 +519,12 @@ export type HostToMain =
   | { type: 'spotifyLevels'; id: DeviceId; left: number; right: number }
   | { type: 'spotifyPose'; id: DeviceId; yaw: number; pitch: number }
   | { type: 'spotifyOutput'; source: SpatialSource; id: DeviceId; name: string | null; onPair?: boolean }
-  | { type: 'spotifySpatial'; source: SpatialSource; startingMode?: SpotifyMode; resumeMode?: SpotifyMode; resumeReason?: 'callPaused' | 'reconnectingAudio'; speakerAngle?: 20 | 30 | 55; level?: SpatialLevel; apps?: { key: SpatialSource; name: string }[]; paths?: { key?: SpatialSource; app: string; output: string; path: 'spatial' | 'direct' | 'other' }[]; id: DeviceId | null; mode: SpotifyMode; status: SpotifySpatialStatus; routed?: boolean; pcEqEnabled?: boolean; pcEqPlaying?: boolean; profileId?: DeviceId; rememberedSources?: SpatialSource[]; savedMode?: SpotifyMode; savedEqualizer?: boolean; followEnabled?: boolean; followAvailable?: boolean; followState?: 'active' | 'waiting' | 'ambiguous' | 'otherOutput' | 'manual' | 'manualMix' | 'call' | 'unsaved' | 'unavailable' }
+  | { type: 'spotifySpatial'; source: SpatialSource; startingMode?: SpotifyMode; resumeMode?: SpotifyMode; resumeReason?: 'callPaused' | 'reconnectingAudio'; speakerAngle?: 20 | 30 | 55; immersion?: SpatialImmersion; level?: SpatialLevel; apps?: { key: SpatialSource; name: string }[]; paths?: { key?: SpatialSource; app: string; output: string; path: 'spatial' | 'direct' | 'other' }[]; id: DeviceId | null; mode: SpotifyMode; status: SpotifySpatialStatus; routed?: boolean; inputChannels?: number; inputSampleRate?: number; pcEqEnabled?: boolean; pcEqPlaying?: boolean; profileId?: DeviceId; rememberedSources?: SpatialSource[]; savedMode?: SpotifyMode; savedEqualizer?: boolean; followEnabled?: boolean; followAvailable?: boolean; followState?: 'active' | 'waiting' | 'ambiguous' | 'otherOutput' | 'manual' | 'manualMix' | 'call' | 'unsaved' | 'unavailable' }
   | { type: 'windowsSpatial'; id: DeviceId; request: number; provider: 'off' | 'sonic' | 'dolbyHeadphones' | 'dolbyTheater' | 'dtsHeadphones' | 'other' | 'unsupported' | 'unknown' | null }
   | { type: 'spatialPose'; id: DeviceId; request: number; status: HeadMotionStatus; yaw: number; pitch: number; roll?: number }
   | ({ type: 'headMotion' } & HeadMotion)
   | { type: 'pulseFeed'; overlay: string | null; data: string | null; unavailable: boolean }
+  | { type: 'deviceFeed'; enabled: boolean; unavailable: boolean }
   | ({ type: 'adaptiveStrengthResult' } & AdaptiveStrengthReply)
   | { type: 'presentation'; mode: 'tray' | 'full' }
   | CommonMessage
@@ -498,8 +533,8 @@ export type HostToMain =
   | { type: 'state'; state: State | null }
   | { type: 'battery'; battery: Batteries }
   | { type: 'ear'; ear: EarState }
-  | { type: 'listeningMode'; listeningMode: ListeningMode | null; listeningModePending?: boolean; id?: DeviceId; request?: number }
-  | { type: 'settings'; id?: DeviceId; settings: Partial<Settings & Pick<State, 'onboardEq' | 'adaptiveVolumeReported' | 'callMutePresses' | 'optimizedCharging'>> }
+  | { type: 'listeningMode'; listeningMode: ListeningMode | null; listeningModePending?: boolean; id: DeviceId; connectionId: number; request?: number }
+  | { type: 'settings'; id?: DeviceId; connectionId?: number; settings: Partial<Settings & Pick<State, 'onboardEq' | 'adaptiveVolumeReported' | 'callMutePresses' | 'optimizedCharging'>> }
   | { type: 'heartRate'; heartRate: HeartRate; heartRateBpm: number | null }
   | { type: 'caps'; caps: Capability[] }
   | { type: 'checking'; checking: boolean; ready: boolean }
@@ -527,11 +562,13 @@ export type HostToPopup =
 
 export type MainToHost =
   | { type: 'readPulseFeed' | 'rotatePulseFeed' }
+  | { type: 'readDeviceFeed' }
+  | { type: 'setDeviceFeed'; value: boolean }
   | { type: 'readArtworkStatus' | 'importArtwork' | 'clearArtwork' }
   | { type: 'setPulseFeed'; value: boolean }
   | {type: 'watchBatteryHistory'; id?: DeviceId; name?: BatteryPart}
   | {type: 'setBatteryHistory'; id: DeviceId; value: boolean}
-  | {type: 'setChargeAlert'; id: DeviceId; name: BatteryPart; value: number}
+  | {type: 'setChargeAlert'; id: DeviceId; name: BatteryPart | 'both'; value: number}
   | { type: 'watchAppleHeadphoneHistory'; value: boolean }
   | { type: 'importAppleHeadphoneHistory' | 'cancelAppleHeadphoneImport' | 'clearAppleHeadphoneHistory' }
   | { type: 'watchPulse'; id?: DeviceId }
@@ -546,21 +583,22 @@ export type MainToHost =
   | { type: 'readPulseWindow'; id: DeviceId; positionMs: number; windowStartMs: number; windowEndMs: number; request: number }
   | { type: 'seekMedia'; id: string; trackId: string; positionMs: number }
   | { type: 'mediaCommand'; id: string; name: MediaCommand }
-  | { type: 'watchMicSetup'; value: boolean; request: number }
-  | { type: 'recordMicCheck'; id: string; name: 'calls' | 'airpods'; request: number }
-  | { type: 'useAirPodsForCalls'; id: string }
+  | { type: 'watchMicSetup'; value: boolean; request: number; name?: 'airpods' | 'calls' }
+  | { type: 'setMicMeterSource'; request: number; name: 'airpods' | 'calls' }
+  | { type: 'recordMicCheck'; id: string; name: 'calls' | 'airpods'; request: number; trackId?: string }
+  | { type: 'useAirPodsForCalls' | 'chooseCallsInput' | 'undoCallsInput'; id: string; name: string | null; request: number }
   | { type: 'finishMicCheck' | 'cancelMicCheck'; request: number }
-  | { type: 'setMicSamplePlayback'; request: number; name: 'play' | 'pause'; positionMs: number; value: number; id?: string }
+  | { type: 'setMicSamplePlayback'; request: number; name: 'play' | 'pause' | 'channels'; positionMs: number; value: number; id?: string }
   | { type: 'openMicrophonePrivacy' }
   | { type: 'startListenMonitor' | 'setListenVolume'; id: string; value: number }
   | { type: 'stopListenMonitor' }
   | { type: 'watchCaseFinder'; id?: DeviceId }
   | { type: 'usePairOutput'; id: DeviceId }
-  | { type: 'openSoundSettings' | 'openTransparencyGuide' }
+  | { type: 'openSoundSettings' | 'openVolumeMixer' | 'openTransparencyGuide' }
   | { type: 'ready'; page: 'main' }
   | { type: 'connect' | 'cancel' | 'disconnect' | 'reconnect'; id: DeviceId }
-  | { type: 'setListeningMode'; mode: ListeningMode; id: DeviceId; request: number }
-  | { type: 'setToggle'; name: ToggleName; value: boolean }
+  | { type: 'setListeningMode'; mode: ListeningMode; id: DeviceId; connectionId: number; request: number }
+  | { type: 'setToggle'; name: ToggleName; value: boolean; id?: DeviceId; connectionId?: number }
   | {
       type:
         | 'setHeartRate'
@@ -569,6 +607,7 @@ export type MainToHost =
         | 'setAccent'
         | 'setStartup'
         | 'setAutoUpdate'
+        | 'setReleasePreviews'
         | 'setMixerEnabled'
         | 'setHotkeySounds'
         // true while a hotkey is being recorded: the host lets go of every hotkey meanwhile.
@@ -587,19 +626,21 @@ export type MainToHost =
   | { type: 'setPressSpeed'; value: PressSpeed }
   | { type: 'setHoldDuration'; value: HoldDuration }
   | { type: 'setToneVolume'; value: number }
-  | { type: 'setAdaptiveStrength'; id: DeviceId; request: number; value: number }
+  | ({ type: 'setAdaptiveStrength'; value: number } & AdaptiveStrengthRequest)
   | { type: 'setOnboardEq' | 'previewOnboardEq'; id: DeviceId; connectionId: number; request: number; value: OnboardEq }
   | { type: 'setGestureBinding'; name: 'nod' | 'shake'; value: GestureAction }
   | { type: 'setGestureSensitivity'; value: GestureSensitivity }
   | { type: 'startHeadMotion'; id: DeviceId; name?: 'playback' }
+  | { type: 'alignHeadMotion'; id: DeviceId; request: number; name: 'start' | 'cancel' }
   | { type: 'readWindowsSpatial' | 'openWindowsSpatial'; id: DeviceId; request: number }
-  | { type: 'watchSpotifyRoom'; id: DeviceId | null; value: boolean }
+  | { type: 'watchSpotifyRoom'; id: DeviceId | null; value: boolean; diagramVisible: boolean }
   | { type: 'setSpatialPlayer'; name: SpatialSource; id?: DeviceId }
   | { type: 'rememberAppSound'; name: SpatialSource; id: DeviceId; value: boolean }
   | { type: 'recallAppSound'; name: SpatialSource; id: DeviceId }
   | { type: 'setPlaybackFollow' | 'holdPlaybackFollow'; id: DeviceId; value: boolean }
   | { type: 'readConnectionCheck'; request: number; id: DeviceId | null }
   | { type: 'setSpeakerAngle'; value: 20 | 30 | 55 }
+  | { type: 'setSpatialImmersion'; name: SpatialImmersion }
   | { type: 'setSpatialLevel'; name: SpatialLevel }
   | { type: 'testSpatialSpeakers'; id: DeviceId }
   | { type: 'spotifySpatialMode'; id: DeviceId; name: SpotifyMode }
@@ -633,7 +674,11 @@ export type MainToHost =
       value: boolean;
     }
   | { type: 'setPopupSeparateBatteries'; value: boolean }
+  | { type: 'setOverviewPlayer' | 'setTrayArtwork'; value: boolean }
   | { type: 'setSidebarOrder'; ids: string[] }
+  | { type: 'setQuickControls'; value: number }
+  | { type: 'setOutputVolume'; id: DeviceId; connectionId: number; request: number; value: number }
+  | { type: 'setOutputMute'; id: DeviceId; connectionId: number; request: number; value: boolean }
   | { type: 'setNearbyAutoConnect'; id: DeviceId; value: boolean }
   | { type: 'setMaxFinish'; id: DeviceId; value: string }
   | { type: 'restoreWindowSize' }
@@ -648,6 +693,7 @@ export type MainToHost =
         | 'updateNow'
         | 'dismissUpdate'
         | 'openReleaseNotes'
+        | 'openIssueForm'
         | 'openAddDevice'
         | 'getStarted'
         | 'restartWindows'

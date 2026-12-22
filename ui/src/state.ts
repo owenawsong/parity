@@ -1,4 +1,5 @@
 import { t } from './i18n';
+import { defaultQuickControls } from './quickControls';
 import { post } from './host';
 import type {
   ConnectionActivity,
@@ -34,6 +35,7 @@ import type {
   MediaTimeline,
   NowPlayingMedia,
   State,
+  SpatialPlaybackSummary,
   ToastId,
   UpdateInfo,
 } from './protocol';
@@ -120,6 +122,9 @@ export const store = {
   newPair: null as DeviceId | null,
   popupSeparateBatteries: false,
   sidebarOrder: [] as string[],
+  quickControls: defaultQuickControls,
+  largeTrayArtwork: true,
+  hideOverviewPlayer: false,
   autoConnectDevices: [] as DeviceId[],
   maxFinishes: {} as Record<DeviceId, string>,
   windowVisible: true,
@@ -132,12 +137,14 @@ export const store = {
   spotifyOutput: null as Extract<HostToMain, { type: 'spotifyOutput' }> | null,
   spotifySpatial: null as Extract<HostToMain, { type: 'spotifySpatial' }> | null,
   connectionCheck: null as Extract<HostToMain, { type: 'connectionCheck' }> | null,
+  lastSpatialPlayback: new Map<DeviceId, SpatialPlaybackSummary | null>(),
   windowsSpatial: null as Extract<HostToMain, { type: 'windowsSpatial' }> | null,
   spatialPose: null as Extract<HostToMain, { type: 'spatialPose' }> | null,
   outputAction: 'idle' as 'idle' | 'switching' | 'settings',
   otherOutput: null as string | null,
   playbackOutput: null as Extract<HostToMain, { type: 'outputRoute' }> | null,
   pulseFeed: null as Extract<HostToMain, { type: 'pulseFeed' }> | null,
+  deviceFeed: null as Extract<HostToMain, { type: 'deviceFeed' }> | null,
   nowPlaying: null as NowPlayingMedia | null,
   mediaTimeline: null as MediaTimeline | null,
   activity: null as ConnectionActivity | null,
@@ -277,11 +284,11 @@ export const capsOf = (d: Entry): Set<Capability> =>
   live(d) ? store.stateCaps : d.capSet;
 
 let modeRequest = 0;
-let pendingMode: { id: DeviceId; request: number; mode: ListeningMode } | null = null;
+let pendingMode: { id: DeviceId; connectionId: number; request: number; mode: ListeningMode } | null = null;
 export const requestListeningMode = (mode: ListeningMode): void => {
   const { attached: id, state } = store;
   if (!id || store.selected !== id || !state?.ready) return;
-  pendingMode = { id, request: ++modeRequest, mode };
+  pendingMode = { id, connectionId: state.connectionId ?? 0, request: ++modeRequest, mode };
   state.listeningMode = mode;
   state.listeningModePending = true;
   post({ type: 'setListeningMode', ...pendingMode });
@@ -326,6 +333,7 @@ const applyDevices = (devices: Device[], attached: DeviceId | null): void => {
   if (attached !== store.attached) {
     resetMicWatch();
     store.otherOutput = null;
+    store.playbackOutput = null;
     store.outputAction = 'idle';
     mark('outputRoute');
     store.spotifyLevels = null;
@@ -378,20 +386,30 @@ const applyBattery = (battery: Batteries): void => {
 const clearOutdatedAdaptiveResult = (value: number | null | undefined): void => {
   const result = store.adaptiveStrengthResult;
   if (result?.status === 'failed' && value === result.value) {
-    store.adaptiveStrengthResult = { id: result.id, request: result.request, status: 'confirmed' };
+    store.adaptiveStrengthResult = { id: result.id, connectionId: result.connectionId, request: result.request, status: 'confirmed' };
   } else if ((result?.status === 'different' || result?.status === 'unconfirmed') && (value ?? null) !== result.reportedValue) {
     store.adaptiveStrengthResult = null;
   }
 };
 
 const applyState = (state: State | null): void => {
-  if (!state?.ready || pendingMode?.id !== store.attached) pendingMode = null;
+  if (store.playbackOutput?.defaultOutput?.volumeToken &&
+      (!state?.ready || store.state?.connectionId !== state.connectionId)) {
+    store.playbackOutput = null;
+    mark('outputRoute');
+  }
+  if (pendingMode && (!state?.ready || pendingMode.id !== store.attached || pendingMode.connectionId !== (state.connectionId ?? 0)))
+    pendingMode = null;
   if (state && pendingMode) {
     state.listeningMode = pendingMode.mode;
     state.listeningModePending = true;
   }
   store.state = state;
-  clearOutdatedAdaptiveResult(state?.adaptiveStrength);
+  const adjustment = store.adaptiveStrengthResult;
+  if (adjustment && (!state?.ready || adjustment.id !== store.attached || adjustment.connectionId !== (state.connectionId ?? 0)))
+    store.adaptiveStrengthResult = null;
+  else
+    clearOutdatedAdaptiveResult(state?.adaptiveStrength);
   store.stateCaps = new Set(state?.caps);
   if (state) {
     applyBattery(state.battery);
@@ -434,6 +452,10 @@ export const apply = (msg: HostToMain): void => {
       store.appleHistory = msg;
       mark('appleHistory');
       break;
+    case 'deviceFeed':
+      store.deviceFeed = msg;
+      mark('pulseFeed');
+      break;
     case 'pulseFeed':
       store.pulseFeed = msg;
       mark('pulseFeed');
@@ -469,6 +491,9 @@ export const apply = (msg: HostToMain): void => {
         (previous.defaultOutput === null) !== (msg.defaultOutput === null) ||
         previous.defaultOutput?.name !== msg.defaultOutput?.name ||
         previous.defaultOutput?.onPair !== msg.defaultOutput?.onPair ||
+        previous.defaultOutput?.volume !== msg.defaultOutput?.volume ||
+        previous.defaultOutput?.volumeToken !== msg.defaultOutput?.volumeToken ||
+        previous.defaultOutput?.muted !== msg.defaultOutput?.muted ||
         previous.defaultOutput?.silence !== msg.defaultOutput?.silence;
       store.playbackOutput = msg;
       if (msg.id === store.newPair && msg.defaultOutput?.onPair === true && !msg.defaultOutput.silence) {
@@ -484,6 +509,10 @@ export const apply = (msg: HostToMain): void => {
       if (defaultChanged || overviewChanged) mark('outputRoute');
       break;
     }
+    case 'spatialPlaybackSummary':
+      store.lastSpatialPlayback.set(msg.id, msg.summary);
+      if (msg.id === store.selected) mark('connectionCheck');
+      break;
     case 'connectionCheck':
       if (store.connectionCheck && msg.request < store.connectionCheck.request) break;
       store.connectionCheck = msg;
@@ -503,6 +532,9 @@ export const apply = (msg: HostToMain): void => {
       store.reduceMotion = msg.reduceMotion === true;
       store.popupSeparateBatteries = msg.popupSeparateBatteries === true;
       store.sidebarOrder = msg.sidebarOrder ?? [];
+      store.quickControls = msg.quickControls ?? defaultQuickControls;
+      store.largeTrayArtwork = msg.largeTrayArtwork !== false;
+      store.hideOverviewPlayer = msg.hideOverviewPlayer === true;
       store.autoConnectDevices = msg.autoConnectDevices ?? [];
       store.maxFinishes = msg.maxFinishes ?? {};
       store.nodAction = msg.nodAction ?? 'playPause';
@@ -577,24 +609,23 @@ export const apply = (msg: HostToMain): void => {
       }
       break;
     case 'listeningMode':
-      if (msg.id !== undefined && msg.id !== store.attached) break;
+      if (!st || msg.id !== store.attached || msg.connectionId !== (st.connectionId ?? 0)) break;
       if (msg.request !== undefined) {
-        if (!pendingMode || msg.id !== store.attached || msg.request !== pendingMode.request) break;
+        if (!pendingMode || msg.request !== pendingMode.request) break;
         pendingMode = null;
       } else if (pendingMode) {
         // The host may already have posted an update for an earlier click.
         break;
       }
-      if (st) {
-        if (msg.listeningMode !== 'adaptive' && store.adaptiveStrengthResult?.status === 'failed')
-          store.adaptiveStrengthResult = null;
-        st.listeningMode = msg.listeningMode;
-        st.listeningModePending = msg.listeningModePending === true;
-        mark('nc');
-      }
+      if (msg.listeningMode !== 'adaptive' && store.adaptiveStrengthResult?.status === 'failed')
+        store.adaptiveStrengthResult = null;
+      st.listeningMode = msg.listeningMode;
+      st.listeningModePending = msg.listeningModePending === true;
+      mark('nc');
       break;
     case 'settings':
       if (msg.id !== undefined && msg.id !== store.attached) break;
+      if (msg.connectionId !== undefined && msg.connectionId !== st?.connectionId) break;
       if (st) {
         Object.assign(st, msg.settings);
         clearOutdatedAdaptiveResult(st.adaptiveStrength);
@@ -718,16 +749,17 @@ export const apply = (msg: HostToMain): void => {
       }
       break;
     case 'adaptiveStrengthResult': {
+      if (!st || msg.id !== store.attached || msg.connectionId !== (st.connectionId ?? 0)) break;
       const pending = store.adaptiveStrengthResult;
-      if (pending?.status === 'pending' && pending.id === msg.id && pending.request === msg.request) {
+      if (pending?.status === 'pending' && pending.connectionId === msg.connectionId && pending.request === msg.request) {
         if (msg.status === 'different' || msg.status === 'unconfirmed') {
           // A successful write need not generate a device echo. Keep the requested position until
-          // a subsequent report changes the hardware value, or another pair is selected.
-          const reportedValue = st?.adaptiveStrength ?? null;
+          // a subsequent report changes the hardware value, or the connection changes.
+          const reportedValue = st.adaptiveStrength ?? null;
           store.adaptiveStrengthResult = { ...msg, status: msg.status, value: pending.value, reportedValue };
-        } else if (msg.status === 'failed' && st?.listeningMode !== 'adaptive') {
+        } else if (msg.status === 'failed' && st.listeningMode !== 'adaptive') {
           store.adaptiveStrengthResult = null;
-        } else if (msg.status === 'failed' && st?.adaptiveStrength !== pending.value) {
+        } else if (msg.status === 'failed' && st.adaptiveStrength !== pending.value) {
           store.adaptiveStrengthResult = { ...msg, status: 'failed', value: pending.value };
         } else {
           store.adaptiveStrengthResult = { ...msg, status: 'confirmed' };
@@ -777,6 +809,18 @@ export const apply = (msg: HostToMain): void => {
       if (msg.reduceMotion !== undefined) store.reduceMotion = msg.reduceMotion;
       if (msg.popupSeparateBatteries !== undefined) store.popupSeparateBatteries = msg.popupSeparateBatteries;
       if (msg.sidebarOrder) { store.sidebarOrder = msg.sidebarOrder; mark('menu'); }
+      if (msg.largeTrayArtwork !== undefined) {
+        store.largeTrayArtwork = msg.largeTrayArtwork;
+        mark('windows', 'features');
+      }
+      if (msg.hideOverviewPlayer !== undefined) {
+        store.hideOverviewPlayer = msg.hideOverviewPlayer;
+        mark('windows', 'nowPlaying');
+      }
+      if (msg.quickControls !== undefined) {
+        store.quickControls = msg.quickControls;
+        mark('windows', 'features', 'nowPlaying');
+      }
       if (msg.autoConnectDevices) store.autoConnectDevices = msg.autoConnectDevices;
       if (msg.maxFinishes) {
         const id = store.selected;

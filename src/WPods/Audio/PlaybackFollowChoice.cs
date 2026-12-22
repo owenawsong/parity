@@ -20,6 +20,13 @@ internal sealed class PlaybackFollowChoice
         return true;
     }
 
-    internal void Reset() { _seen = _attempted = null; }
+    // A process exit ends that playback session. Ignore late exits from a
+    // different player and require fresh observations after a relaunch.
+    internal bool Reset(string? exitedSource = null)
+    {
+        if (exitedSource != null && exitedSource != _attempted) return false;
+        _seen = _attempted = null;
+        return true;
+    }
 }
 #endif

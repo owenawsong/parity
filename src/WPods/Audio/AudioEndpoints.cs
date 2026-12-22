@@ -160,14 +160,14 @@ internal static partial class AudioEndpoints
         [PreserveSig] int UnregisterControlChangeNotify(nint callback);
         [PreserveSig] int GetChannelCount(out uint count);
         void SetMasterVolumeLevel();
-        void SetMasterVolumeLevelScalar();
+        [PreserveSig] int SetMasterVolumeLevelScalar(float level, in Guid context);
         [PreserveSig] int GetMasterVolumeLevel(out float level);
         [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
         void SetChannelVolumeLevel();
         void SetChannelVolumeLevelScalar();
         [PreserveSig] int GetChannelVolumeLevel(uint channel, out float level);
         void GetChannelVolumeLevelScalar();
-        void SetMute();
+        [PreserveSig] int SetMute(int muted, in Guid context);
         [PreserveSig] int GetMute(out int muted);
     }
 
@@ -199,7 +199,8 @@ internal static partial class AudioEndpoints
     // Compare the multimedia output to the physical Bluetooth device. User-editable names
     // and the console or communications defaults cannot identify this route.
     internal enum PlaybackSilence { None, Muted, ZeroVolume }
-    internal sealed record PlaybackOutput(string Id, string? Name, bool? OnPair, PlaybackSilence Silence = PlaybackSilence.None);
+    internal sealed record PlaybackOutput(string Id, string? Name, bool? OnPair, PlaybackSilence Silence = PlaybackSilence.None,
+        int VolumeToken = 0, int Volume = 0, bool Muted = false);
 
     internal static bool IsSpatialVirtualOutput(string? name) =>
         name?.Contains("Virtual Speakers for AudioRelay", StringComparison.OrdinalIgnoreCase) == true;
@@ -275,9 +276,9 @@ internal static partial class AudioEndpoints
         Func<string, int?> channels, bool requireStereo)
     {
         string? selected = matching.FirstOrDefault(id => id.Equals(preferred, StringComparison.OrdinalIgnoreCase));
-        if (selected != null && (!requireStereo || channels(selected) is null or >= 2)) return selected;
+        if (selected != null && (!requireStereo || channels(selected) is >= 2)) return selected;
         if (matching.Count == 1)
-            return !requireStereo || channels(matching[0]) is null or >= 2 ? matching[0] : null;
+            return !requireStereo || channels(matching[0]) is >= 2 ? matching[0] : null;
 
         string? stereo = null;
         foreach (string endpoint in matching)
@@ -406,15 +407,34 @@ internal static partial class AudioEndpoints
 
     internal static int PeakDb(double peak) => (int)Math.Round(Math.Clamp(20 * Math.Log10(Math.Max(peak, .001)), -60, 0));
 
-    // Only change the Communications role, and verify it by reading Windows' default back.
-    internal static bool SetPairCallsInput(string endpoint, ulong address, string? original, Func<bool> stillSelected)
+    // Accept only the selected pair's mic or a currently enumerated, non-pair capture device.
+    internal static bool CanSelectCallInput(string? current, string? expected, string endpoint,
+        string? target, bool inOtherInputs) => !string.IsNullOrEmpty(endpoint) &&
+        string.Equals(current, expected, StringComparison.OrdinalIgnoreCase) &&
+        !string.Equals(endpoint, current, StringComparison.OrdinalIgnoreCase) &&
+        (endpoint == target || inOtherInputs);
+
+    // Change Communications capture only. Playback, the multimedia microphone and per-app routes stay alone.
+    internal static bool SetCallsInput(string endpoint, ulong address, bool pair, string? original, Func<bool> stillSelected)
     {
-        if (!IsPairMicrophone(endpoint, address)) return false;
+        if (pair != IsPairMicrophone(endpoint, address)) return false;
+        var enumerator = CreateEnumerator();
+        try
+        {
+            if (enumerator.GetDevice(endpoint, out var device) < 0) return false;
+            try
+            {
+                if (device is not IMMEndpoint info || info.GetDataFlow(out int flow) < 0 || flow != ECapture ||
+                    device.GetState(out int state) < 0 || state != 1) return false;
+            }
+            finally { Marshal.ReleaseComObject(device); }
+        }
+        finally { Marshal.ReleaseComObject(enumerator); }
         var policy = (IEndpointPolicy)(object)new PolicyConfigClient();
         try
         {
             PlaybackChange change = ComparePlaybackChoice(original, endpoint, ReadDefaultEndpointId(ECapture, ECommunications));
-            if (change != PlaybackChange.Pending) return change == PlaybackChange.Selected;
+            if (change != PlaybackChange.Pending) return false; // Don't claim ownership of someone else's change.
             if (!stillSelected()) return false;
             Marshal.ThrowExceptionForHR(policy.SetDefaultEndpoint(endpoint, ECommunications));
             for (int attempt = 0; attempt < 6; attempt++)

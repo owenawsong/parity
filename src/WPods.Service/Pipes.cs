@@ -113,7 +113,8 @@ internal sealed class AapPipeServer(HciProxy hci)
             hello.CancelAfter(TimeSpan.FromSeconds(5));
             n = await Pipes.ReadMessageAsync(pipe, buffer, hello.Token).ConfigureAwait(false);
         }
-        if (n != 10 || buffer[0] != (byte)'A' || buffer[1] != (byte)'P')
+        bool hearing = n == 10 && buffer.AsSpan(0, 2).SequenceEqual("HT"u8);
+        if (!hearing && (n != 10 || buffer[0] != (byte)'A' || buffer[1] != (byte)'P'))
         {
             Log.Warn("aap", $"bad first message ({n} bytes)");
             return;
@@ -136,6 +137,11 @@ internal sealed class AapPipeServer(HciProxy hci)
                 }
             }
         }, gone, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+        if (hearing)
+        {
+            await ReadHearingAsync(pipe, address, gone.Token).ConfigureAwait(false);
+            return;
+        }
         (int error, AapChannel? ch) = await hci.OpenAsync(address, gone.Token).ConfigureAwait(false);
         var reply = new byte[5];
         reply[0] = Protocol.AapOpenResult;
@@ -197,6 +203,31 @@ internal sealed class AapPipeServer(HciProxy hci)
             hci.Close(ch);
             await written.Task.ConfigureAwait(false);
         }
+    }
+
+    private async Task ReadHearingAsync(NamedPipeServerStream pipe, ulong address, CancellationToken cancel)
+    {
+        byte[] result;
+        int error = 0;
+        try
+        {
+            result = await hci.ReadTransparencyAsync(address, cancel).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is System.ComponentModel.Win32Exception or TimeoutException or IOException or System.Threading.Channels.ChannelClosedException)
+        {
+            error = ex switch
+            {
+                System.ComponentModel.Win32Exception win32 => win32.NativeErrorCode,
+                TimeoutException => Protocol.ErrorTimeout,
+                _ => 13 // ERROR_INVALID_DATA
+            };
+            result = Encoding.UTF8.GetBytes(ex.InnerException?.Message ?? ex.Message);
+        }
+        var reply = new byte[5 + result.Length];
+        reply[0] = Protocol.HearingResult;
+        BinaryPrimitives.WriteInt32LittleEndian(reply.AsSpan(1), error);
+        result.CopyTo(reply, 5);
+        await pipe.WriteAsync(reply, cancel).ConfigureAwait(false);
     }
 }
 
@@ -359,6 +390,15 @@ internal sealed class StatusPipeServer(Engine engine)
                     case Protocol.Retry:
                         engine.Retry();
                         break;
+#if PARITY_BLUETOOTH
+                    case StereoRecovery.Request:
+                        if (StereoRecovery.ReadQuery(buffer.AsSpan(0, n), out int sequence, out ulong address))
+                        {
+                            byte[] result = engine.ReadStereoRecovery(address).Response(sequence);
+                            lock (_lock) TrySend(pipe, result);
+                        }
+                        break;
+#endif
 #if !PARITY_BLUETOOTH
                     case Protocol.SetAutoUpdate when n >= 2:
                         engine.Updater?.SetAuto(buffer[1] != 0);

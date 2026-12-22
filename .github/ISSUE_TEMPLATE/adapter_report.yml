@@ -1,23 +1,43 @@
-name: Compatibility report
-description: Share how Parity works with your AirPods and Bluetooth adapter.
+name: Hardware compatibility / volunteer
+description: Offer to test on Windows or report the results from real AirPods and a Bluetooth adapter.
+title: "[Hardware] "
 body:
+  - type: markdown
+    attributes:
+      value: |
+        Read the [volunteer guide](https://github.com/owenawsong/parity/blob/main/docs/beta.md) and [Bluetooth compatibility notes](https://github.com/owenawsong/parity/blob/main/docs/bluetooth-compatibility.md).
+        You can volunteer without installing anything. Report physical observations only when you have actually run the checks. A specific desktop bug can be submitted via **Windows desktop bug**; link it here if it also affects your test results.
+        This issue is public. Please omit contact details, personal names, serials, addresses, full device paths, screenshots containing personal details, recordings and full logs.
+  - type: dropdown
+    id: report-type
+    attributes:
+      label: What are you sharing?
+      options:
+        - Volunteering for future testing (no test results yet)
+        - Physical Windows test results
+    validations:
+      required: true
   - type: input
     id: setup
     attributes:
-      label: AirPods model, Bluetooth adapter, and Windows build
-      description: Include the adapter hardware ID from Device Manager if available.
+      label: AirPods model, Windows build and Bluetooth adapter
+      description: Include firmware, adapter model and USB VID:PID/revision if known. Unknown is fine. Leave out serials and full hardware paths.
+      placeholder: AirPods Pro 2, firmware ..., Windows 11 build ..., Intel ..., 8087:0032
     validations:
       required: true
   - type: input
     id: versions
     attributes:
-      label: Parity and Bluetooth service versions
-    validations:
-      required: true
+      label: Installed app, actual running service and installation mode (if tested)
+      description: Include versions, desktop-only / full controls / WPods, and the installer SHA-256 if known. Leave blank if volunteering only.
   - type: textarea
     id: results
     attributes:
-      label: What did you test?
-      description: For example, connect and reconnect, battery readings, listening modes, and the microphone. Share what worked and what failed.
-    validations:
-      required: true
+      label: Physical results, or what you can help test
+      description: For volunteers, share which checks you can help with. For results, report Pass, Fail or Skipped with reasons, actual trial counts, and what you heard in each ear during recording, after stopping, replay and five seconds later. Include recovery and any relevant linked issue.
+      placeholder: I can test ... / Pairing ... / Battery ... / Music after mic ...
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Optional redacted diagnostics or related issue links
+      description: Preview any connection report and remove private data before sharing. Avoid duplicate bug reports by linking an existing issue.

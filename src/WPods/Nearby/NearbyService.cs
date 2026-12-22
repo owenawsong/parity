@@ -448,49 +448,61 @@ public sealed partial class NearbyService : IDisposable
     }
 
     // The helper's watcher stops silently when it aborts (e.g. radio off); stop + start revives it.
-    // A failed start (no radio) is retried on the next radio arrival or link-up.
-    private unsafe bool RestartScan(bool finderChange = false)
+    // Arrival and wake take precedence over delayed retries from the previous radio.
+    private unsafe void RestartScan(bool finderChange = false, bool retry = false)
     {
         lock (_scanLock)
         {
             if (_disposed)
             {
-                return false;
+                return;
             }
 #if PAIRSIDE_LIVE
-            bool finderActive = Volatile.Read(ref _finderRequested) != 0 && !_passiveOnly;
-            if (finderChange && _windowsWatcher?.Status == Windows.Devices.Bluetooth.Advertisement.BluetoothLEAdvertisementWatcherStatus.Started && _windowsFinderActive == finderActive)
+            bool finderRequested = Volatile.Read(ref _finderRequested) != 0;
+            if (finderChange && WindowsScanRunning() && _windowsFinderActive == (finderRequested && !_scanRecovery.PassiveOnly))
             {
-                return true;
+                return;
             }
+            _scanRecovery.Begin(Environment.TickCount64, retry, resetAdapter: !finderChange && !retry);
+            bool finderActive = finderRequested && !_scanRecovery.PassiveOnly;
 #endif
             NearbyNative.wpn_ble_stop();
 #if PAIRSIDE_LIVE
             StopWindowsWatcher();
             Volatile.Write(ref _nativeWatcherStarted, false);
+            // After startup races have had a chance to settle, avoid repeatedly
+            // activating two scanners against an unplugged or disabled adapter.
+            if (_scanRecovery.CheckAdapter && Native.GetInterfaces(Native.RadioInterface).Count == 0)
+            {
+                ScheduleScanRetry(NearbyScanRecovery.Failure.NoAdapter, "waiting for Bluetooth");
+                return;
+            }
             if (TryStartWindowsWatcher(finderActive) || (finderActive && TryStartWindowsWatcher(false)))
             {
-                return true;
+                return;
             }
 #endif
             int hr = NearbyNative.wpn_ble_start(&OnAdvert, GCHandle.ToIntPtr(_self));
 #if PAIRSIDE_LIVE
             Volatile.Write(ref _nativeWatcherStarted, hr >= 0);
+            if (hr < 0)
+            {
+                ScheduleScanRetry(NearbyScanRecovery.Failure.Start, $"start failed (0x{hr:X8})");
+                return;
+            }
 #endif
             Log.Info("nearby", $"BLE watcher restarted, hr=0x{hr:X8}");
-            return hr >= 0;
         }
     }
 
     internal void OnSystemResume()
     {
         if (!AppIdentity.IsPairside) return;
-        _ = Task.Run(async () =>
+        _connections.OnSystemResume();
+        _ = Task.Run(() =>
         {
             Log.Info("nearby", "resuming discovery after Windows wake");
-            if (RestartScan()) return;
-            await Task.Delay(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
-            RestartScan(finderChange: true);
+            RestartScan();
         });
     }
 
@@ -668,6 +680,9 @@ public sealed partial class NearbyService : IDisposable
                 Log.Info("nearby", "received battery telemetry from a paired charging case");
             }
             match.CaseSignal = CaseSignal.Observe(match.CaseSignal, rssi, direct: true);
+            // An identical packet still locates the case, but cannot refresh charge levels.
+            match.CaseFrames ??= new CaseFrameHistory();
+            if (!match.CaseFrames.Accept(data)) return;
             changed = batteries.Case.Percent is not null && StoreCaseReading(match, batteries.Case, direct: true);
             changed |= StoreCaseBudReading(match, batteries);
         }
@@ -1062,6 +1077,7 @@ public sealed partial class NearbyService : IDisposable
         public CaseSignal? CaseSignal { get; set; }
         public CaseSignal? InCaseSignal { get; set; }
         public bool DirectCaseSeen { get; set; }
+        public CaseFrameHistory? CaseFrames { get; set; }
         public long LastCaseReceived { get; set; }
         public long LastCasePublished { get; set; }
         public long LastCaseBudsPublished { get; set; }
@@ -1084,6 +1100,7 @@ public sealed partial class NearbyService : IDisposable
             CaseSignal = null;
             InCaseSignal = null;
             DirectCaseSeen = false;
+            CaseFrames = null;
             ObservedModel = null;
             ObservedBatteries = default;
             IrkCipher = Proximity.CreateIrkCipher(keys.Irk);

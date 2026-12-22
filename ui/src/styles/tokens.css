@@ -1,5 +1,6 @@
 :root,
 [data-theme='light'] {
+  color-scheme: light;
   --bg-window: #f2f2f4;
   --surface-card: #ffffff;
   --surface-card-hover: #f7f7f9;
@@ -56,25 +57,26 @@
     0 8px 24px rgba(0, 0, 0, 0.14), 0 0 0 1px rgba(0, 0, 0, 0.06);
 }
 [data-theme='dark'] {
-  --bg-window: #1c1c1f;
-  --surface-card: #2a2a2e;
-  --surface-card-hover: #313136;
-  --surface-card-pressed: #27272b;
-  --surface-flyout: #2c2c30;
-  --fill-control: #3a3a3f;
-  --fill-control-hover: #444449;
-  --fill-control-pressed: #333338;
+  color-scheme: dark;
+  --bg-window: #090a0b;
+  --surface-card: #17181a;
+  --surface-card-hover: #202123;
+  --surface-card-pressed: #242527;
+  --surface-flyout: #191a1c;
+  --fill-control: #2a2b2e;
+  --fill-control-hover: #343539;
+  --fill-control-pressed: #252629;
   --fill-subtle-hover: #ffffff0f;
   --fill-subtle-pressed: #ffffff0a;
-  --fill-sunken: #1f1f23;
-  --fill-segment: #48484e;
+  --fill-sunken: #0e0f10;
+  --fill-segment: #38393d;
   --switch-off: #3a3a3f;
-  --separator: #38383d;
-  --border-subtle: #3a3a40;
+  --separator: #303134;
+  --border-subtle: #343538;
   --border-strong: #8a8a93;
-  --text-primary: #f5f5f7;
-  --text-secondary: #b2b2ba;
-  --text-tertiary: #9a9aa3;
+  --text-primary: #f4f4f5;
+  --text-secondary: #b1b2b6;
+  --text-tertiary: #929398;
   --text-disabled: #5f5f67;
   --accent: #5aa9ff;
   --accent-hover: #78b9ff;
@@ -83,7 +85,7 @@
   --on-accent: #001b3d;
   --accent-text: #78b9ff;
   --focus-ring: #78b9ff;
-  --success: #3fb950;
+  --success: #64ca81;
   --success-text: #5fd46f;
   --warning: #e3a008;
   --warning-text: #f2b84b;
@@ -93,7 +95,7 @@
   --live: #ff8a3d;
   --live-text: #ffa060;
   --live-subtle: #40271a;
-  --ring-track: #3a3a40;
+  --ring-track: #343539;
   --art-body: #ececf0;
   --art-shade: #c4c4cb;
   --art-line: #7d7d86;
@@ -117,10 +119,13 @@
   --space-8: 32px;
   --radius-sm: 6px;
   --radius-md: 8px;
+  --action-radius: 10px;
+  --action-h: 36px;
   --radius-lg: 12px;
   --radius-xl: 16px;
   --radius-pill: 999px;
   --titlebar-h: 48px;
+  --page-measure: 680px;
   --control-h-sm: 28px;
   --control-h-md: 32px;
   --control-h-lg: 40px;

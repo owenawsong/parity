@@ -1,14 +1,17 @@
 param(
     [string]$RuntimeRoot,
     [string]$PackagePath,
+    [string]$SigningThumbprint,
+    [switch]$VerifyRuntime,
     [switch]$OwnerPreview,
-    [switch]$IncludeDeviceArtwork
+    [switch]$IncludeDeviceArtwork # Kept for existing callers. All Parity builds include the catalog.
 )
 
 $ErrorActionPreference = 'Stop'
 if ($OwnerPreview -and $PackagePath) { throw 'The owner preview is available only in a local desktop build.' }
-if ($IncludeDeviceArtwork -and !$PackagePath) { throw 'Use -IncludeDeviceArtwork with -PackagePath.' }
 $rootPath = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'ParityPackaging.ps1')
+if ($SigningThumbprint -and !$PackagePath) { throw 'Signing is only available for release packages.' }
 $runtimeFiles = @(
     'wpods_native.dll', 'avcodec-61.dll', 'avutil-59.dll', 'swresample-5.dll',
     'deepfilter.dll', 'DeepFilterNet3_onnx.tar.gz', 'onnxruntime.dll', 'rnnoise.dll', 'webrtc_apm.dll'
@@ -19,8 +22,11 @@ $runtimeFiles += $models | ForEach-Object { "models\$_.onnx" }
 
 if (!$RuntimeRoot) {
     $RuntimeRoot = Join-Path $rootPath '.build/native/bin'
-    if (!$PackagePath -and ($runtimeFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $RuntimeRoot $_) -PathType Leaf) } | Select-Object -First 1)) {
-        $RuntimeRoot = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'WPods'
+    $reviewed = Join-Path $rootPath '.build/native/verified'
+    if ((Test-Path -LiteralPath $reviewed -PathType Container) -and
+        ($runtimeFiles | Where-Object { !(Test-Path -LiteralPath (Join-Path $RuntimeRoot $_) -PathType Leaf) } | Select-Object -First 1)) {
+        $RuntimeRoot = $reviewed
+        $VerifyRuntime = $true
     }
 }
 foreach ($name in $runtimeFiles) {
@@ -28,6 +34,7 @@ foreach ($name in $runtimeFiles) {
         throw "Missing $name in $RuntimeRoot. Run ./build.ps1 -NativeOnly or specify a complete -RuntimeRoot."
     }
 }
+if ($VerifyRuntime -or $SigningThumbprint) { Assert-ParityRuntime -Directory $RuntimeRoot -Names $runtimeFiles }
 $localSdk = Join-Path $rootPath '.build/dotnet/dotnet.exe'
 $dotnetExe = if (Test-Path -LiteralPath $localSdk) { $localSdk } else { 'dotnet' }
 $publishPath = Join-Path $rootPath 'dist/pairside-live'
@@ -45,9 +52,12 @@ if ($PackagePath) {
     $packageWeb = Join-Path $stage 'web'
     [IO.Directory]::CreateDirectory($bundle) | Out-Null
     $publishPath = Join-Path $bundle 'app'
-    $uiArgs = @("--fresh-output=$packageWeb")
-    if ($IncludeDeviceArtwork) { $uiArgs += '--local-pro3-art' }
+    $uiArgs += "--fresh-output=$packageWeb"
     $publishArgs += @('-p:ParityBluetooth=true', "-p:ParityPackageWeb=$packageWeb", '--artifacts-path', (Join-Path $stage 'artifacts'), '-p:DebugSymbols=false', '-p:DebugType=None')
+} else {
+    # Keep installed desktop builds independent of compile-only tests and other desktop flavors.
+    $flavor = if ($OwnerPreview) { 'owner' } else { 'desktop' }
+    $publishArgs += @('--artifacts-path', (Join-Path $rootPath ".build/desktop-publish/$flavor"))
 }
 
 Push-Location (Join-Path $rootPath 'ui')
@@ -59,6 +69,14 @@ try {
 }
 & $dotnetExe publish (Join-Path $rootPath 'src/WPods/WPods.csproj') -c Release -o $publishPath @publishArgs
 if ($LASTEXITCODE -ne 0) { throw "Parity publish failed ($LASTEXITCODE)." }
+$desktopAssembly = [Reflection.Assembly]::Load([IO.File]::ReadAllBytes((Join-Path $publishPath 'Pairside.dll')))
+foreach ($resourceName in 'Pairside.ico', 'Pairside.Kemar48') {
+    $resource = $desktopAssembly.GetManifestResourceStream($resourceName)
+    if (!$resource) { throw "Parity publish is missing the embedded resource '$resourceName'." }
+    try {
+        if ($resource.Length -eq 0) { throw "Parity publish has an empty resource '$resourceName'." }
+    } finally { $resource.Dispose() }
+}
 if (!(Test-Path -LiteralPath (Join-Path $publishPath 'WebView2Loader.dll') -PathType Leaf)) {
     throw 'The WebView2 NuGet package did not publish its x64 loader.'
 }
@@ -67,7 +85,15 @@ foreach ($name in $runtimeFiles) {
     Copy-Item -LiteralPath (Join-Path $RuntimeRoot $name) -Destination (Join-Path $publishPath $name) -Force
 }
 
+if ($VerifyRuntime -or $SigningThumbprint) {
+    Assert-ParityRuntime -Directory $publishPath -Names $runtimeFiles
+}
 if ($PackagePath) {
+    if ($SigningThumbprint) {
+        foreach ($file in 'Pairside.exe', 'Pairside.dll') {
+            Invoke-ParitySigning -File (Join-Path $publishPath $file) -Thumbprint $SigningThumbprint
+        }
+    }
     $files = @(foreach ($file in Get-ChildItem -LiteralPath $publishPath -File -Recurse) {
         [ordered]@{ path = $file.FullName.Substring($publishPath.Length + 1); sha256 = (Get-FileHash -LiteralPath $file.FullName).Hash }
     })

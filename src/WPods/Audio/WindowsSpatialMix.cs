@@ -53,9 +53,19 @@ internal static class WindowsSpatialMix
 
     internal static void RestoreOwned(Saved saved, Func<int, string?> read, Action<int, string> write, string[] active)
     {
+        // Both playback defaults existed when we took ownership. They can be
+        // temporarily unavailable while Windows rebuilds its endpoint list.
+        // Keep the journal until we can verify them. Calls are optional.
+        string? ReadRole(int role)
+        {
+            var id = read(role);
+            if (id == null && role != 2) throw new IOException("Waiting for Windows playback defaults.");
+            return id;
+        }
+
         var originals = new[] { saved.Console, saved.Media, saved.Calls };
         // Snapshot all roles so a user change wins even when Windows groups role writes.
-        var before = Enumerable.Range(0, 3).Select(read).ToArray();
+        var before = Enumerable.Range(0, 3).Select(ReadRole).ToArray();
         var changedByWrite = new bool[3];
         var fallback = before.Concat(active).FirstOrDefault(id => id != null && !Same(id, saved.Sink) && active.Any(x => Same(x, id)));
         int[] order = [1, 0, 2];
@@ -65,19 +75,22 @@ internal static class WindowsSpatialMix
         {
             foreach (int role in order)
             {
-                var current = read(role);
+                var current = ReadRole(role);
                 if (!Same(current, saved.Sink) && !changedByWrite[role]) continue;
                 var desired = Target(role) ?? throw new IOException("Waiting for a playback device.");
                 if (Same(current, desired)) continue;
-                var prior = Enumerable.Range(0, 3).Select(read).ToArray();
+                var prior = Enumerable.Range(0, 3).Select(ReadRole).ToArray();
                 write(role, desired);
                 changedByWrite[role] = true;
                 foreach (int other in order)
-                    if (other != role && !string.Equals(prior[other], read(other), StringComparison.OrdinalIgnoreCase))
+                    if (other != role && !string.Equals(prior[other], ReadRole(other), StringComparison.OrdinalIgnoreCase))
                         changedByWrite[other] = true;
             }
-            if (order.All(role => !Same(read(role), saved.Sink) &&
-                (!changedByWrite[role] || Same(read(role), Target(role))))) return;
+            if (order.All(role =>
+            {
+                var current = ReadRole(role);
+                return !Same(current, saved.Sink) && (!changedByWrite[role] || Same(current, Target(role)));
+            })) return;
         }
         throw new IOException("Windows output recovery pending.");
 
@@ -96,8 +109,15 @@ internal static partial class AudioEndpoints
         var devices = CreateEnumerator();
         try
         {
-            if (devices.GetDefaultAudioEndpoint(ERender, role, out var device) < 0) return null;
-            try { return device.GetId(out var id) >= 0 ? id : null; }
+            int hr = devices.GetDefaultAudioEndpoint(ERender, role, out var device);
+            if (hr == unchecked((int)0x80070490)) return null; // E_NOTFOUND: no default for this role.
+            if (hr < 0) throw new COMException("Could not read the default playback endpoint.", hr);
+            try
+            {
+                hr = device.GetId(out var id);
+                if (hr < 0) throw new COMException("Could not read the playback endpoint ID.", hr);
+                return id;
+            }
             finally { Marshal.ReleaseComObject(device); }
         }
         finally { Marshal.ReleaseComObject(devices); }
@@ -122,8 +142,14 @@ internal static partial class AudioEndpoints
                 Marshal.ThrowExceptionForHR(list.GetCount(out var count));
                 for (uint i = 0; i < count; i++)
                 {
-                    if (list.Item(i, out var device) < 0) continue;
-                    try { if (device.GetId(out var id) >= 0) result.Add(id); }
+                    // A partial list could make a connected output look unplugged
+                    // and cause RestoreOwned to replace it with the fallback.
+                    Marshal.ThrowExceptionForHR(list.Item(i, out var device));
+                    try
+                    {
+                        Marshal.ThrowExceptionForHR(device.GetId(out var id));
+                        result.Add(id);
+                    }
                     finally { Marshal.ReleaseComObject(device); }
                 }
             }

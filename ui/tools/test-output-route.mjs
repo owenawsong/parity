@@ -24,7 +24,7 @@ const result = await build({
       const name = card.querySelector('strong');
       const report = document.querySelector('h1');
       const select = (id) => {
-        store.byId.set(id, { id, conn:'connected' });
+        store.byId.set(id, { id, conn:'connected', capSet:new Set() });
         store.selected = id;
       };
       const receive = (id, defaultOutput, action = 'idle') => {
@@ -106,6 +106,36 @@ const result = await build({
         page.sections.spotifySpatial();
         assert(room.textContent.includes('Local recording') && room.textContent.includes('USB output'), 'Missing selected player metadata');
 
+        const label = room.querySelector('.wp-room__feedback p');
+        const mixer = [...room.querySelectorAll('.wp-room__feedback button')].find(b => b.textContent === 'Open volume mixer');
+        const activeApp = (key, app, path) => ({key, app, output:path === 'other' ? 'Speakers' : 'AirPods', path});
+        const music = activeApp('appleMusic', 'Apple Music', 'direct');
+        const browser = activeApp('app-test', 'Browser', 'spatial');
+        const showMix = (paths, status = 'playing', routed = true) => {
+          apply({type:'spotifySpatial', source:'windowsMix', id:'airpods-a', mode:'fixed', status, routed, paths, inputChannels:2, inputSampleRate:48000});
+          page.sections.spotifySpatial();
+        };
+        store.nowPlaying = {title:'Music', app:'Apple Music', spatialSource:'appleMusic', playing:true};
+        showMix([browser, music]);
+        const inputFormat = room.querySelector('.wp-room__format');
+        assert(!inputFormat.hidden && inputFormat.textContent.includes('Stereo · 48 kHz'), 'Missing negotiated spatial input format');
+        assert(!mixer.hidden && label.textContent.includes('Apple Music'), 'Missed the playing app bypassing a working mix');
+        mixer.click();
+        assert(window.sent.type === 'openVolumeMixer', 'A bypass must lead to per-app outputs');
+        assert(!room.querySelector('.wp-room__paths li button'), 'Whole-PC guidance should keep the whole-PC source');
+        showMix([music, {...music, path:'spatial'}]);
+        assert(mixer.hidden && !label.textContent.includes('Apple Music'), 'Split app streams are ambiguous');
+        showMix([{...music, path:'spatial'}]);
+        assert(mixer.hidden && room.querySelector('.wp-room__paths > button').hidden, 'The mixer action survived route recovery');
+        showMix([music], 'waiting', false);
+        assert(inputFormat.hidden, 'Disconnected route retained its format');
+        assert(mixer.hidden, 'A stopped bridge trusted its old routes');
+        store.nowPlaying = null;
+        showMix([music, {...browser, path:'other'}], 'waiting');
+        assert(!mixer.hidden && !label.textContent.includes('Apple Music'), 'Multiple bypassed apps were attributed to one player');
+        showMix([]);
+        assert(mixer.hidden, 'Guidance remained without active app sessions');
+
         store.stateCaps.add('sleepDetection');
         const spatial = status => {
           apply({ type:'spotifySpatial', source:'mediaPlayer', id:'airpods-a', mode:'tracked', status });
@@ -142,6 +172,8 @@ const result = await build({
           renderEq();
         };
         renderEq();
+        assert(!equalizer.querySelector('.wp-eq-card__bands').hidden && bass.disabled && bass.valueAsNumber === 50,
+          'Recommended should keep a neutral read-only graph');
         custom.click();
         const enable = window.sent;
         assert(enable.type === 'setOnboardEq' && enable.value.low === 55 && enable.value.enabled, 'Enabling EQ lost its bands');
@@ -159,6 +191,79 @@ const result = await build({
         assert(status.textContent === 'Couldn’t send the latest change.', 'A failed write did not expose retry');
         equalizer.querySelector('.wp-eq-card__footer > button:last-child:not([hidden])').click();
         assert(window.sent.request > disable.request && !window.sent.value.enabled, 'Retry lost the requested setting');
+
+        // Exercise the real range handlers without wall-clock timer jitter.
+        const set = window.setTimeout, clear = window.clearTimeout;
+        const timers = new Map();
+        let now = 0, serial = 0;
+        window.setTimeout = (fn, ms) => {
+          timers.set(++serial, { fn, due: now + ms });
+          return serial;
+        };
+        window.clearTimeout = id => timers.delete(id);
+        const advance = ms => {
+          now += ms;
+          for (const [id, { fn, due }] of timers) {
+            if (due > now) continue;
+            timers.delete(id);
+            fn();
+          }
+        };
+        const pointer = type => bass.dispatchEvent(new PointerEvent(type, { pointerId: 9, isPrimary: true }));
+        const move = value => {
+          bass.valueAsNumber = value;
+          bass.dispatchEvent(new Event('input'));
+          renderEq();
+        };
+        const connect = (connectionId, low) => {
+          store.state = {ready: true, connectionId, onboardEq: { ...initialEq, enabled: true, low }};
+          renderEq();
+        };
+        connect(101, 43);
+        window.curves.length = 0;
+        pointer('pointerdown');
+        for (let i = 44; i <= 80; i++) {
+          move(i);
+          advance(25);
+        }
+        pointer('pointerup');
+        bass.dispatchEvent(new Event('change'));
+        advance(250);
+        assert(window.curves.length === 1 && window.sent.type === 'setOnboardEq' && window.sent.value.low === 80,
+          'A sustained drag sent intermediate packets or lost its final value');
+        const saved = window.sent;
+        pointer('pointerdown');
+        move(27);
+        settleEq(saved.request, 'sent');
+        pointer('pointercancel');
+        renderEq();
+        advance(250);
+        assert(window.curves.length === 1 && bass.valueAsNumber === 80 && status.textContent === 'Sent to your AirPods',
+          'Cancel without preview wrote a curve or lost the previous save');
+        pointer('pointerdown');
+        move(65);
+        advance(180);
+        assert(window.sent.type === 'previewOnboardEq' && window.sent.value.low === 65, 'A pause did not preview the curve');
+        pointer('pointercancel');
+        renderEq();
+        advance(250);
+        assert(window.curves.length === 3 && window.sent.type === 'setOnboardEq' && window.sent.value.low === 80,
+          'An interrupted preview was left on the device');
+        pointer('pointerdown');
+        move(87);
+        connect(102, 38);
+        move(94);
+        pointer('pointerup');
+        bass.dispatchEvent(new Event('change'));
+        advance(500);
+        assert(window.curves.length === 3 && bass.valueAsNumber === 38, 'An old drag changed the new connection');
+        move(39);
+        bass.dispatchEvent(new Event('change'));
+        advance(250);
+        assert(window.curves.length === 4 && window.sent.connectionId === 102 && window.sent.value.low === 39,
+          'The first edit after reconnect did not reach the new connection');
+        window.setTimeout = set;
+        window.clearTimeout = clear;
         report.textContent = 'Sound output and equalizer regressions passed';
       } catch (err) {
         report.textContent = 'FAILED: ' + err.message;
@@ -169,13 +274,16 @@ const result = await build({
   bundle: true,
   format: 'iife',
   write: false,
-  loader: { '.ogg': 'dataurl' },
+  loader: { '.ogg': 'binary', '.bin': 'binary' },
   plugins: [jsxDomPlugin({ i18nModule: join(ui, 'src/i18n.ts') })],
 });
 const directory = await mkdtemp(join(tmpdir(), 'parity-output-route-'));
 const output = join(directory, 'index.html');
 await writeFile(output, `<!doctype html><meta charset="utf-8"><title>Sound output regression</title>
 <h1>Sound output regression pending</h1>
-<script>window.pairsidePreviewHost = {postMessage: message => { window.sent = message; }};</script>
+<script>window.curves = []; window.pairsidePreviewHost = {postMessage: message => {
+  window.sent = message;
+  if (message.type === 'previewOnboardEq' || message.type === 'setOnboardEq') window.curves.push(message);
+}};</script>
 <script>${result.outputFiles[0].text.replaceAll(/<\/script/gi, '<\\/script')}</script>`);
 console.log(output);

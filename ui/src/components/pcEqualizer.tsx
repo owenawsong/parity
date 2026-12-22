@@ -115,10 +115,18 @@ export function createPcEqualizer(changeSource: () => void) {
     let input!: HTMLInputElement;
     let gain!: HTMLElement;
     const hz = 31.25 * 2 ** i;
+    const resetBand = () => {
+      if (!profile || !draft[i]) return;
+      draft[i] = 0;
+      edit(true);
+    };
     const item = <div class="wp-pceq-band">
-      <input type="range" min="-12" max="12" step="1" value="0" ref={input}
+      <input type="range" min="-12" max="12" step="1" value="0" ref={input} aria-orientation="vertical"
         aria-label={`${hz} Hz`} oninput={() => { draft[i] = Number(input.value); edit(); }}
-        onchange={() => flush()} ondblclick={() => { draft[i] = 0; edit(true); }} />
+        onchange={() => flush()} ondblclick={resetBand}
+        onkeydown={event => {
+          if (event.key === '0' && !event.ctrlKey && !event.altKey && !event.metaKey) resetBand();
+        }} />
       <span aria-hidden="true">{label}</span><small aria-hidden="true" ref={gain}>0</small>
     </div>;
     return { el: item, input, gain };
@@ -127,8 +135,10 @@ export function createPcEqualizer(changeSource: () => void) {
   const panel = <details class="wp-tool-details wp-pceq" ref={el} ontoggle={render}>
     <summary><Icon name="sound" /><span l:text="pcEq.title" /><span class="wp-pceq-summary" ref={summaryStatus} /><Icon name="chevron-down" /></summary>
     <div class="wp-tool-details__body wp-pceq-body">
-      <p class="wp-pceq-note" l:text="pcEq.experimental" />
-      <p class="wp-pceq-note wp-pceq-scope" ref={scopeLabel} hidden />
+      <div class="wp-pceq-status">
+        <p class="wp-pceq-note" l:text="pcEq.experimental" />
+        <p class="wp-pceq-note" role="status" ref={info} />
+      </div>
       <div class="wp-pceq-toolbar">
         <button type="button" class="wp-btn wp-btn--secondary" ref={toggle} onclick={() => {
           if (!id || !profile) return;
@@ -139,9 +149,16 @@ export function createPcEqualizer(changeSource: () => void) {
           if (id && profile) { flush(); post({ type: 'comparePcEq', id, value: !profile.flat }); }
         }} />
       </div>
-      <div class="wp-pceq-plot">
-        <canvas ref={canvas} aria-hidden="true" />
-        <div class="wp-pceq-bands" ref={bandGrid} />
+      <p class="wp-pceq-note wp-pceq-scope" ref={scopeLabel} hidden />
+      <div class="wp-pceq-graph">
+        <div class="wp-pceq-units" aria-hidden="true">
+          <div><span>+12</span><span>0</span><span>−12</span></div>
+          <span>Hz</span><small>dB</small>
+        </div>
+        <div class="wp-pceq-plot">
+          <canvas ref={canvas} aria-hidden="true" />
+          <div class="wp-pceq-bands" ref={bandGrid} />
+        </div>
       </div>
       <div class="wp-pceq-toolbar">
         <select class="wp-choice" ref={preset} l:aria-label="pcEq.preset" onchange={() => {
@@ -150,16 +167,17 @@ export function createPcEqualizer(changeSource: () => void) {
           const selected = kind === 'built' ? presets[Number(index)]?.[1] : profile?.presets[Number(index)]?.bands;
           if (selected) { draft = [...selected]; edit(true); }
         }} />
-        <button type="button" class="wp-btn wp-btn--subtle" ref={saveButton} l:text="pcEq.savePreset" onclick={() => {
-          setHidden(saveForm, !saveForm.hidden);
+        <button type="button" class="wp-btn wp-btn--subtle" ref={saveButton} l:text="pcEq.savePreset"
+          aria-expanded="false" aria-controls="pc-eq-save" onclick={() => {
+          showSave(saveForm.hidden === true);
           if (!saveForm.hidden) { name.value = ''; name.focus(); }
         }} />
       </div>
-      <form class="wp-pceq-toolbar" ref={saveForm} hidden onsubmit={ev => {
+      <form class="wp-pceq-toolbar" id="pc-eq-save" ref={saveForm} hidden onsubmit={ev => {
         ev.preventDefault();
         if (!name.value.trim()) return;
         flush(name.value.trim());
-        setHidden(saveForm, true);
+        showSave(false);
         saveButton.focus();
       }}>
         <label class="wp-sr" for="pc-eq-preset-name" l:text="pcEq.presetName" />
@@ -167,6 +185,7 @@ export function createPcEqualizer(changeSource: () => void) {
         <button type="submit" class="wp-btn wp-btn--secondary" l:text="pcEq.save" />
       </form>
       <div class="wp-pceq-share">
+        <button type="button" class="wp-link wp-pceq-direct" l:text="pcEq.changeSource" ref={routingLink} onclick={changeSource} />
         <button type="button" class="wp-link" ref={shareButton} l:text="pcEq.share" aria-expanded="false" aria-controls="pc-eq-share"
           onclick={() => {
             const open = shareForm.hidden === true;
@@ -205,8 +224,6 @@ export function createPcEqualizer(changeSource: () => void) {
           <button type="submit" class="wp-btn wp-btn--secondary" l:text="pcEq.applyCurve" />
         </form>
       </div>
-      <p class="wp-pceq-note" role="status" ref={info} />
-      <button type="button" class="wp-link wp-pceq-direct" l:text="pcEq.changeSource" ref={routingLink} onclick={changeSource} />
       <button type="button" class="wp-link wp-pceq-direct" ref={direct} l:text="pcEq.direct" hidden onclick={() => {
         if (id) post({ type: 'returnToDirectPlayback', id });
       }} />
@@ -214,10 +231,24 @@ export function createPcEqualizer(changeSource: () => void) {
     </div>
   </details> as HTMLDetailsElement;
   bandGrid.append(...bands.map(band => band.el));
+  for (const form of [saveForm, shareForm]) {
+    form.addEventListener('keydown', event => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (form === shareForm) closeShare();
+      else { showSave(false); saveButton.focus(); }
+    });
+  }
   name.maxLength = 32;
   curveText.maxLength = 96;
   curveText.spellcheck = false;
   curveText.autocomplete = 'off';
+
+  function showSave(open: boolean) {
+    setHidden(saveForm, !open);
+    setAttr(saveButton, 'aria-expanded', String(open));
+  }
 
   function showShare(open: boolean) {
     setHidden(shareForm, !open);
@@ -246,12 +277,14 @@ export function createPcEqualizer(changeSource: () => void) {
     for (const db of [-12, 0, 12]) {
       ctx.beginPath(); ctx.moveTo(0, y(db)); ctx.lineTo(width, y(db)); ctx.stroke();
     }
+    ctx.setLineDash([2, 3]);
     for (let i = 0; i < labels.length; i++) {
       const x = width * (i + .5) / labels.length;
-      ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, height); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(x, y(12)); ctx.lineTo(x, y(-12)); ctx.stroke();
     }
-    ctx.strokeStyle = css.getPropertyValue('--accent-text');
-    ctx.lineWidth = 1.8;
+    ctx.setLineDash([]);
+    ctx.strokeStyle = css.getPropertyValue('--accent');
+    ctx.lineWidth = 2;
     ctx.beginPath();
     const graph = response(draft);
     graph.forEach((db, i) => {
@@ -304,7 +337,7 @@ export function createPcEqualizer(changeSource: () => void) {
       pending = 0;
       feed = '';
       draft = flat();
-      setHidden(saveForm, true);
+      showSave(false);
       closeShare();
       if (id) post({ type: 'readPcEq', id });
     }
@@ -315,7 +348,7 @@ export function createPcEqualizer(changeSource: () => void) {
         lastPreview = null;
         pending = 0;
         feed = '';
-        setHidden(saveForm, true);
+        showSave(false);
         closeShare();
       }
       if (message.request === pending) {
@@ -341,11 +374,14 @@ export function createPcEqualizer(changeSource: () => void) {
     const routed = enabled && route?.routed === true;
     const bypassedStereo = !enabled && route?.routed === true && route.mode === 'stereo';
     const ready = device && live(device)?.ready;
-    const status: LabelKey = !ready ? 'pcEq.connect' : bypassedStereo ? 'pcEq.bypassed' : !enabled ? 'pcEq.local' :
+    const status: LabelKey = !ready ? 'pcEq.connect' : bypassedStereo ? 'pcEq.bypassed' :
+      !enabled ? profile ? 'pcEq.local' : 'soundWorkspace.pcReading' :
       route?.status === 'starting' ? 'pcEq.starting' : route?.resumeMode ? 'pcEq.paused' :
       routed ? (playing ? (compared ? 'pcEq.flatPlaying' : 'pcEq.active') : 'pcEq.waiting') :
       route?.status === 'noVirtual' ? 'pcEq.noVirtual' : route?.status === 'usePairDefault' ? 'pcEq.usePair' : 'pcEq.routeUnavailable';
     setText(info, t(status));
+    setAttr(info, 'data-warning', ['pcEq.noVirtual', 'pcEq.usePair', 'pcEq.routeUnavailable'].includes(status) ? '' : null);
+    setAttr(bandGrid, 'title', t('soundWorkspace.pcHint'));
     setText(toggle, t(enabled ? 'pcEq.disable' : 'pcEq.enable'));
     setText(compare, t(compared ? 'pcEq.listenEq' : 'pcEq.listenFlat'));
     setAttr(toggle, 'aria-pressed', String(enabled));

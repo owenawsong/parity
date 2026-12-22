@@ -11,7 +11,7 @@ async () => {
     const stage = new pairside.SpatialStage();
     const context = stage.context;
     stage.pose(yaw, 0);
-    stage.bypass(mode !== 'wet');
+    stage.setMode(mode === 'wet' ? 'tracked' : mode === 'fixed' ? 'fixed' : 'stereo');
     await stage.play(source, () => {}, () => { throw Error('Playback failed'); });
     const callbacks = [];
     for (let step = 1; step < 100; step++) {
@@ -19,7 +19,7 @@ async () => {
       callbacks.push(context.suspend(at).then(() => {
         tick();
         const change = changes.indexOf(at);
-        if (mode === 'switch' && change !== -1) stage.bypass(change % 2 === 1);
+        if (mode === 'switch' && change !== -1) stage.setMode(change % 2 ? 'stereo' : 'tracked');
         return context.resume();
       }));
     }
@@ -54,11 +54,14 @@ async () => {
       const dry = await render(source, 0, 'dry');
       const dryEnergy = sum(energy(await weight(dry)));
       require(dryEnergy > 1, 'Missing ' + source + ' audio');
+      const fixed = await render(source, 0, 'fixed');
+      const lift = ratioDb(sum(energy(await weight(fixed))), dryEnergy);
+      require(Math.abs(lift - 1.35) < .5, 'Fixed lift missed target: ' + lift);
       for (const yaw of [0, 90, 179, -179]) {
         const wet = await render(source, yaw, 'wet');
         const levels = energy(await weight(wet));
         const delta = ratioDb(sum(levels), dryEnergy);
-        require(Math.abs(delta - .75) < .5, `${rate} Hz ${source} ${yaw}° differs by ${delta} dB`);
+        require(Math.abs(delta - 1.35) < .5, `${rate} Hz ${source} ${yaw}° differs by ${delta} dB`);
         if (yaw === 90) require(ratioDb(...levels) > 2, 'Lost lateral ear cue');
         results.push({ rate, source, yaw, delta: Number(delta.toFixed(2)) });
         if (yaw !== 0 || source !== 'voice') continue;

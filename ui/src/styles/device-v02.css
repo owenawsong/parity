@@ -183,7 +183,7 @@ html:not([data-presentation='tray']) .wp-device-home .wp-battery__meter { width:
 /* Keep the captions outside the rail. The native radio still spans both rows. */
 .wp-device-home .wp-seg--icons {
   --rail-height: 46px;
-  --glyph-size: 25px;
+  --glyph-size: 24px;
   isolation: isolate;
   --space-half: 0px;
   container-type: inline-size;
@@ -244,10 +244,23 @@ html:not([data-presentation='tray']) .wp-device-home .wp-battery__meter { width:
   color: inherit;
   background: transparent;
 }
+.wp-device-home .wp-seg--icons .wp-seg__input:not(:checked) + .wp-seg__face .wp-seg__disc {
+  color: var(--text-secondary);
+}
 .wp-device-home .wp-seg--icons .wp-icon { width: var(--glyph-size); height: var(--glyph-size); }
 .wp-device-home .wp-seg--icons .wp-seg__label { overflow-wrap: anywhere; }
 /* Leave a little room for the widest single English caption in the compact rail. */
 @container listening (max-width: 360px) {
+  html:lang(en):not([data-presentation='tray']) .wp-device-home .wp-seg--icons .wp-seg__face {
+    grid-template-columns: minmax(0,1fr);
+    padding-inline: 0;
+  }
+  html:lang(en):not([data-presentation='tray']) .wp-device-home .wp-seg--icons input[value='noiseCancellation'] + .wp-seg__face .wp-seg__label {
+    justify-self: end;
+    min-inline-size: min-content;
+    overflow-wrap: normal;
+    font-size: clamp(11px, 3.7cqi, 12px);
+  }
   html:lang(en) .wp-device-home .wp-seg--icons input[value='transparency'] + .wp-seg__face .wp-seg__label {
     justify-self: center;
     white-space: nowrap;
@@ -364,9 +377,9 @@ html[data-presentation='tray'] .wp-overview-balance-slot { display: none; }
 /* Wear restrictions are available on demand without shifting the mode rail or media controls. */
 .wp-listening-heading { display: flex; align-items: center; justify-content: space-between; position: relative; }
 .wp-listening-help { position: absolute; inset-inline-end: 0; top: 50%; transform: translateY(-50%); }
-.wp-listening-help > button { anchor-name: --mode-info; display: grid; place-items: center; width: 26px; height: 26px; color: var(--text-secondary); background: transparent; border: 0; border-radius: 50%; }
+.wp-listening-help > button { anchor-name: --mode-info; display: grid; place-items: center; width: 32px; height: 32px; color: var(--text-secondary); background: transparent; border: 0; border-radius: 50%; }
 .wp-listening-help > button:hover { color: inherit; background: var(--fill-subtle-hover); }
-.wp-listening-help .wp-icon { width: 15px; height: 15px; }
+.wp-listening-help .wp-icon { width: 16px; height: 16px; }
 #listeningModeHint { position: fixed; position-anchor: --mode-info; inset: auto; inset-block-start: anchor(bottom); inset-inline-end: anchor(end); margin: 4px 0; max-width: min(250px, calc(100vw - 38px)); padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 9px; background: var(--surface-flyout); color: var(--text-primary); font-size: 12px; line-height: 1.5; box-shadow: 0 3px 18px #0003; }
 
 
@@ -390,6 +403,7 @@ html[data-presentation='tray'] .wp-overview-balance-slot { display: none; }
   transition: transform var(--mode-motion);
 }
 .wp-seg--icons:not(:has(.wp-seg__item:not([hidden]) input[value='adaptive'])) .wp-adaptive-glyph { display: none; }
+.wp-seg--icons:has(input[value='adaptive']:not(:checked)) .wp-adaptive-glyph { opacity: .82; }
 .wp-seg--icons:has(input[value='adaptive']:disabled) .wp-adaptive-glyph { opacity: .55; }
 .wp-device-home .wp-seg--icons:has(.wp-mode-balance.is-open) .wp-adaptive-glyph {
   --glyph-start: calc(var(--mode-center) - var(--inner-width) / 2 +
@@ -416,8 +430,7 @@ html[data-presentation='tray'] .wp-overview-balance-slot { display: none; }
   transition: clip-path 200ms var(--ease-enter), opacity 160ms ease-out;
 }
 .wp-mode-balance.is-open .wp-mode-balance__track { opacity: 1; clip-path: inset(0 0 round 999px); }
-.wp-mode-balance__track::before, .wp-mode-balance__track::after {
-  content: '';
+.wp-mode-balance__track > i {
   position: absolute;
   inset-block-start: 50%;
   translate: 0 -50%;
@@ -427,8 +440,8 @@ html[data-presentation='tray'] .wp-overview-balance-slot { display: none; }
   border: 1px solid var(--text-secondary);
   border-radius: 50%;
 }
-.wp-mode-balance__track::before { inset-inline-start: calc((var(--balance-handle) - 13px) / 2); border-style: dotted; }
-.wp-mode-balance__track::after { inset-inline-end: calc((var(--balance-handle) - 13px) / 2); }
+.wp-mode-balance__track > i:first-child { inset-inline-start: calc((var(--balance-handle) - 13px) / 2); border-style: dotted; }
+.wp-mode-balance__track > i:last-child { inset-inline-end: calc((var(--balance-handle) - 13px) / 2); }
 .wp-mode-balance__input {
   position: absolute;
   inset: 0;

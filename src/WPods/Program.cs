@@ -7,7 +7,7 @@ namespace WPods;
 
 internal static class Program
 {
-    /// <summary>A second instance asked this one to show itself. Fires on a thread-pool thread.</summary>
+    /// <summary>A second instance asked this one to show itself. Fires off the UI thread.</summary>
     public static event Action? ActivationRequested;
 
     [STAThread]
@@ -32,32 +32,37 @@ internal static class Program
         using var activation = new EventWaitHandle(false, EventResetMode.AutoReset, @"Local\" + AppIdentity.InstallationId + ".Activate");
         if (!firstInstance)
         {
-            NativeUi.AllowSetForegroundWindow(-1);
-            activation.Set();
+            if (!startup)
+            {
+                NativeUi.AllowSetForegroundWindow(-1);
+                activation.Set();
+            }
             return;
         }
-        // A single front end owns the service's AirPods control session and microphone at a time.
-        bool frontendAvailable = true;
-        using var frontend = AppIdentity.IsPairside ? new Mutex(true, @"Local\WPods", out frontendAvailable) : null;
-        if (!frontendAvailable)
+
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
+        TrayMenu.AllowDarkMode();
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+
+        // Keep the installer and a second launch responsive even while waiting for WPods.
+        using var shutdown = AppIdentity.IsPairside
+            ? new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\Parity.Shutdown.{Environment.ProcessId}")
+            : null;
+        using var frontend = AppIdentity.IsPairside ? new Mutex(false, @"Local\WPods") : null;
+        if (frontend != null && shutdown != null)
         {
-            MessageBox.Show("Quit WPods from its system tray menu before opening Parity.", AppIdentity.Name,
-                MessageBoxButtons.OK, MessageBoxIcon.Information);
-            return;
+            var gate = new FrontendGate(shutdown, activation, frontend);
+            var launch = gate.Enter(startup, FrontendPrompt.Show);
+            if (launch == DesktopLaunch.Exit) return;
+            startup = launch == DesktopLaunch.Background;
         }
-        RegisteredWaitHandle activationWait = ThreadPool.RegisterWaitForSingleObject(
-            activation, static (_, _) => OnActivationRequested(), null, Timeout.Infinite, executeOnlyOnce: false);
 
         Log.Info("app", $"start {AppIdentity.Name} {Application.ProductVersion} on Windows {Environment.OSVersion.Version} args=[{string.Join(' ', args)}] pid={Environment.ProcessId}");
         AppDomain.CurrentDomain.UnhandledException += OnUnhandledException;
         AppDomain.CurrentDomain.ProcessExit += static (_, _) => Log.Flush();
         TaskScheduler.UnobservedTaskException += static (_, e) => Log.Error("app", "unobserved task exception", e.Exception);
         Application.ThreadException += OnThreadException;
-
-        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
-        TrayMenu.AllowDarkMode();
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
 
         if (Localization.Load(Path.Combine(AppContext.BaseDirectory, "locales")) is not { } locales)
         {
@@ -74,23 +79,20 @@ internal static class Program
         var keepAlive = new LowLatencyKeepAlive(connections);
         var ducker = new ConversationDucker(connections, mic);
         var mixer = new Mixer(connections, mic);
-        _ = new EarPause(connections, mic);
+        var earPause = new EarPause(connections, mic);
         var nearby = new NearbyService(connections);
         // Opening the case releases a pair the user disconnected while Windows still has its link up.
         nearby.CaseOpened += connections.OnCaseOpened;
-        var app = new TrayApp(settings, connections, nearby, mic, keepAlive, ducker, mixer, locales, startHidden: startup);
-        using var shutdown = AppIdentity.IsPairside
-            ? new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\Parity.Shutdown.{Environment.ProcessId}")
-            : null;
-        var shutdownWait = shutdown is null ? null : ThreadPool.RegisterWaitForSingleObject(
-            shutdown, (_, _) => app.RequestExit(), null, Timeout.Infinite, executeOnlyOnce: true);
+        var app = new TrayApp(settings, connections, nearby, mic, earPause, keepAlive, ducker, mixer, locales, startHidden: startup);
+        // TrayApp has now subscribed. An activation during initialization stays signaled until here.
+        using var signals = new DesktopSignals(shutdown, activation, app.RequestExit,
+            OnActivationRequested, error => Log.Error("app", "desktop signal dispatch failed", error));
         using var defaultOutput = new DefaultOutputWatcher(connections);
         connections.Start();
         nearby.Start();
         Application.Run(app);
 
-        shutdownWait?.Unregister(null);
-        activationWait.Unregister(null);
+        signals.Dispose();
         Log.Info("app", "exit");
         Log.Flush();
     }

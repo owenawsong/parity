@@ -20,6 +20,7 @@ internal sealed partial class TrayApp
     private (EarStatus? Primary, EarStatus? Secondary) _trackingWear;
     private ulong _spotifyRoomViewer;
     private bool _spotifyRoutingViewer;
+    private bool _spotifyDiagramVisible;
     private readonly System.Windows.Forms.Timer _roomMeter = new() { Interval = 80 };
     private readonly System.Windows.Forms.Timer _stereoOutputTimer = new() { Interval = 2200 };
     private int _outputRevision;
@@ -29,9 +30,10 @@ internal sealed partial class TrayApp
     private SpatialApp.PlaybackPath[] _playbackPaths = [];
     private PendingSpatialResume? _spatialResume;
     private sealed record PendingSpatialResume(AapSession Session, SpatialApp Source, string Mode,
-        SpotifyBridge.RouteBeforeSpatial Original, long? QuietSince = null, string Reason = "callPaused",
+        SpotifyBridge.RouteBeforeSpatial Original, int DisconnectRevision, long? QuietSince = null, string Reason = "callPaused",
         long RejoinUntil = 0, bool Followed = false);
     private int _spatialChoiceRevision;
+    private int _spatialDisconnectRevision, _bridgeDisconnectRevision;
     private ulong _spatialDisconnectAddress;
     private long _bridgeStartedAt;
 
@@ -79,6 +81,12 @@ internal sealed partial class TrayApp
             or System.ComponentModel.Win32Exception or UnauthorizedAccessException)
         {
             // An endpoint can disappear during enumeration. The next poll will try again.
+            if (!_exiting && revision == _outputRevision && _stereoOutputTimer.Enabled && bridge != null &&
+                bridge == _spotify && _playbackPaths.Length != 0)
+            {
+                _playbackPaths = [];
+                SendSpotify();
+            }
         }
         finally { _readingStereoOutput = false; }
         if (_exiting || revision != _outputRevision || !_stereoOutputTimer.Enabled || !MainLive) return;
@@ -98,11 +106,22 @@ internal sealed partial class TrayApp
     private int _lastLevels = -1;
     private (double Yaw, double Pitch)? _lastShownPose;
 
-    private void WatchSpotifyRoom(ulong address, bool showRoutes)
+    private void WatchSpotifyRoom(ulong address, bool showRoutes, bool showDiagram)
     {
-        if (_spotifyRoomViewer == address && _spotifyRoutingViewer == showRoutes) return;
+        bool diagramChanged = _spotifyDiagramVisible != showDiagram;
+        _spotifyDiagramVisible = showDiagram;
+        if (_spotifyRoomViewer == address && _spotifyRoutingViewer == showRoutes)
+        {
+            if (diagramChanged)
+            {
+                _lastShownPose = null;
+                _lastLevels = -1;
+                UpdateRoomMeter();
+            }
+            return;
+        }
         _outputRevision++;
-        if (_spotifyRoomViewer != address)
+        if (_spotifyRoomViewer != address || diagramChanged)
         {
             _lastShownPose = null;
             _lastLevels = -1;
@@ -119,7 +138,7 @@ internal sealed partial class TrayApp
     {
         if (_exiting) return;
         UpdateSpatialMotionPollRate();
-        bool enabled = _spotifyRoomViewer != 0 && _spotifySession?.Address == _spotifyRoomViewer && _spotify != null &&
+        bool enabled = _spotifyDiagramVisible && _spotifyRoomViewer != 0 && _spotifySession?.Address == _spotifyRoomViewer && _spotify != null &&
             MainLive && !_mainCompact && _main?.WindowState != FormWindowState.Minimized;
         if (_spotify is { } bridge) bridge.Metering = enabled;
         _roomMeter.Enabled = enabled;
@@ -136,7 +155,7 @@ internal sealed partial class TrayApp
     private void UpdateSpatialMotionPollRate()
     {
         if (_headMotionTest is not { SpatialRequest: SpotifyMotionRequest, Status: "ready" } motion) return;
-        bool drawing = _spotifyRoomViewer == motion.Session.Address && MainLive &&
+        bool drawing = _spotifyDiagramVisible && _spotifyRoomViewer == motion.Session.Address && MainLive &&
             !_mainCompact && _main?.WindowState != FormWindowState.Minimized;
         // Audio still receives each sensor packet directly. The slower poll
         // just checks for signal loss when the diagram is out of view.
@@ -146,7 +165,7 @@ internal sealed partial class TrayApp
 
     private void RoomMeterTick(object? sender, EventArgs args)
     {
-        if (_spotify is not { } bridge || _spotifySession?.Address != _spotifyRoomViewer ||
+        if (!_spotifyDiagramVisible || _spotify is not { } bridge || _spotifySession?.Address != _spotifyRoomViewer ||
             !MainLive || _mainCompact || _main?.WindowState == FormWindowState.Minimized)
         {
             UpdateRoomMeter();
@@ -166,7 +185,7 @@ internal sealed partial class TrayApp
     // directly; opening or closing the room never starts a second motion session.
     private void SendSpotifyPose(ulong address, double yaw, double pitch)
     {
-        if (_spotifyRoomViewer != address || _spotifySession?.Address != address || _spotifyMode != "tracked" ||
+        if (!_spotifyDiagramVisible || _spotifyRoomViewer != address || _spotifySession?.Address != address || _spotifyMode != "tracked" ||
             !MainLive || _mainCompact || _main?.WindowState == FormWindowState.Minimized) return;
         var pose = (Yaw: Math.Round(yaw * 2) / 2, Pitch: Math.Round(pitch * 2) / 2);
         if (_lastShownPose == pose) return;
@@ -194,8 +213,12 @@ internal sealed partial class TrayApp
     private void SpatialDisconnectRequested(ulong address)
     {
         Volatile.Write(ref _spatialDisconnectAddress, address);
+        Interlocked.Increment(ref _spatialDisconnectRevision);
         _ui.Post(_ => SpotifyTick(null, EventArgs.Empty), null);
     }
+
+    private bool SpatialDisconnected(ulong address, int revision) =>
+        Volatile.Read(ref _spatialDisconnectAddress) == address || Volatile.Read(ref _spatialDisconnectRevision) != revision;
 
     private void OnSpatialCallAudioChanged(bool active)
     {
@@ -239,14 +262,19 @@ internal sealed partial class TrayApp
                 return;
             }
             bool resumeProcessing = _spotifyMode != "stereo" || _pcEqAddress == _spotifySession?.Address;
+            if (_spotifySession is { } attached && SpatialDisconnected(attached.Address, _bridgeDisconnectRevision))
+            {
+                if (_pcEqAddress == attached.Address) ClearPcEqMode();
+                await CloseSpotify("idle");
+                return;
+            }
             if (_connections.Session != _spotifySession || _spotifySession?.State.Status != SessionStatus.Ready)
             {
-                bool wasRequested = _spotifySession != null && Volatile.Read(ref _spatialDisconnectAddress) == _spotifySession.Address;
                 var active = _connections.Session;
-                if (resumeProcessing && !wasRequested && _spotifySession is { } previous &&
+                if (resumeProcessing && _spotifySession is { } previous &&
                     (active == null || active.Address == previous.Address))
                 {
-                    _spatialResume = new(previous, _spatialPlayer, _spotifyMode, bridge.OriginalRoute,
+                    _spatialResume = new(previous, _spatialPlayer, _spotifyMode, bridge.OriginalRoute, _bridgeDisconnectRevision,
                         Reason: "reconnectingAudio", RejoinUntil: Environment.TickCount64 + 25_000,
                         Followed: _followOwner == (previous.Address, _spatialPlayer.Key));
                     await CloseSpotify("reconnectingAudio");
@@ -254,14 +282,14 @@ internal sealed partial class TrayApp
                 else
                 {
                     if (_pcEqAddress == _spotifySession?.Address) ClearPcEqMode();
-                    await CloseSpotify(wasRequested ? "idle" : "ended");
+                    await CloseSpotify("ended");
                 }
                 return;
             }
             if (_spotifySession.CallAudio || _mic.HandsFreeInUse)
             {
                 if (resumeProcessing)
-                    _spatialResume = new(_spotifySession, _spatialPlayer, _spotifyMode, bridge.OriginalRoute,
+                    _spatialResume = new(_spotifySession, _spatialPlayer, _spotifyMode, bridge.OriginalRoute, _bridgeDisconnectRevision,
                         Followed: _followOwner == (_spotifySession.Address, _spatialPlayer.Key));
                 await CloseSpotify(resumeProcessing ? "callPaused" : "idle");
                 return;
@@ -275,12 +303,13 @@ internal sealed partial class TrayApp
                 }
                 // A WASAPI stream can be invalidated while the AirPods control
                 // channel stays attached. Wait for the original route to return.
-                _spatialResume = new(_spotifySession, _spatialPlayer, _spotifyMode, bridge.OriginalRoute,
+                _spatialResume = new(_spotifySession, _spatialPlayer, _spotifyMode, bridge.OriginalRoute, _bridgeDisconnectRevision,
                     Reason: "reconnectingAudio", RejoinUntil: Environment.TickCount64 + 25_000,
                     Followed: _followOwner == (_spotifySession.Address, _spatialPlayer.Key));
                 await CloseSpotify("reconnectingAudio");
                 return;
             }
+            int followRevision = _playbackFollowRevision, choiceRevision = _spatialChoiceRevision;
             string status = await Task.Run(() =>
             {
                 if (bridge.App.IsWindowsMix)
@@ -290,11 +319,21 @@ internal sealed partial class TrayApp
                 else
                 {
                     int pid = bridge.CurrentPid;
-                    if (pid == 0 || !SpotifyRouting.Owns(pid, bridge.SinkId)) return "ended";
+                    if (pid == 0) return "playerExited";
+                    if (!SpotifyRouting.Owns(pid, bridge.SinkId)) return "ended";
                 }
                 if (!bridge.SinkAvailable(out bool active)) return "virtualBusy";
                 return active && bridge.HasSignal ? "playing" : "waiting";
             });
+            if (status == "playerExited")
+            {
+                // A user changing the app's output also ends the bridge, but
+                // only an exited player should be followed again on relaunch.
+                if (followRevision == _playbackFollowRevision && choiceRevision == _spatialChoiceRevision &&
+                    _followOwner == (_spotifySession.Address, bridge.App.Key) && PlaybackFollowAllowed(_spotifySession))
+                    ResetPlaybackFollow(bridge.App.Key);
+                status = "ended";
+            }
             if (status is "ended" or "virtualBusy") { await CloseSpotify(status); return; }
             bool eqSignal = _pcEqAddress == _spotifySession.Address && status == "playing";
             bool eqChanged = _lastPcEqSignal != eqSignal;
@@ -322,7 +361,7 @@ internal sealed partial class TrayApp
     {
         long now = Environment.TickCount64;
         var session = _connections.Session;
-        bool requested = Volatile.Read(ref _spatialDisconnectAddress) == resume.Session.Address;
+        bool requested = SpatialDisconnected(resume.Session.Address, resume.DisconnectRevision);
         bool rejoining = resume.RejoinUntil > now && (session == null || session.Address == resume.Session.Address);
         if (_exiting || requested || (resume.RejoinUntil != 0 && !rejoining) || (!rejoining && session != resume.Session))
         {
@@ -358,7 +397,9 @@ internal sealed partial class TrayApp
             var (id, state) = PlaybackFollowAllowed(session)
                 ? await Task.Run(() => ReadFollowPlayback(session.Address)) : (null, "waiting");
             if (choiceRevision != _spatialChoiceRevision || followRevision != _playbackFollowRevision ||
-                _connections.Session != session || PlaybackFollowCall(session)) return;
+                _connections.Session != session || PlaybackFollowCall(session) ||
+                SpatialDisconnected(session.Address, resume.DisconnectRevision) ||
+                SpotifyBridge.RejoinExpired(Environment.TickCount64, resume.RejoinUntil)) return;
             var app = FollowSource(session.Address, id);
             if (app != resume.Source)
             {
@@ -372,18 +413,25 @@ internal sealed partial class TrayApp
                 return;
             }
         }
-        if (await Task.Run(() => resume.Original.CanResume(resume.Source)))
+        bool routeReady = await Task.Run(() => resume.Original.CanResume(resume.Source));
+        now = Environment.TickCount64;
+        if (choiceRevision != _spatialChoiceRevision || SpatialDisconnected(resume.Session.Address, resume.DisconnectRevision) ||
+            _connections.Session != resume.Session || resume.Session.State.Status != SessionStatus.Ready ||
+            PlaybackFollowCall(resume.Session) || (resume.Followed && followRevision != _playbackFollowRevision)) return;
+        if (SpotifyBridge.RejoinExpired(now, resume.RejoinUntil))
         {
-            if (choiceRevision != _spatialChoiceRevision || Volatile.Read(ref _spatialDisconnectAddress) == resume.Session.Address ||
-                _connections.Session != resume.Session || resume.Session.State.Status != SessionStatus.Ready ||
-                PlaybackFollowCall(resume.Session) || (resume.Followed && followRevision != _playbackFollowRevision)) return;
             _spatialResume = null;
-            await ChangeSpatialMode(resume.Session.Address, resume.Mode, resume, automatic: resume.Followed);
+            await CloseSpotify("ended");
         }
-        else if (now - quietSince.Value >= 10_000)
+        else if (!SpotifyBridge.CanRetryResume(now, resume.RejoinUntil, quietSince))
         {
             _spatialResume = null;
             await CloseSpotify("outputChanged");
+        }
+        else if (routeReady)
+        {
+            _spatialResume = null;
+            await ChangeSpatialMode(resume.Session.Address, resume.Mode, resume, automatic: resume.Followed);
         }
     }
 
@@ -508,12 +556,13 @@ internal sealed partial class TrayApp
         var expected = resume?.Original;
         int choiceRevision = _spatialChoiceRevision;
         int followRevision = _playbackFollowRevision;
+        int disconnectRevision = resume?.DisconnectRevision ?? Volatile.Read(ref _spatialDisconnectRevision);
         async Task AbortStart(string reason)
         {
             // A second call can start while WASAPI is reopening the route. Keep
             // the original selection and wait through the new interruption.
             if (resume != null && !_exiting && choiceRevision == _spatialChoiceRevision &&
-                Volatile.Read(ref _spatialDisconnectAddress) != address)
+                !SpatialDisconnected(address, disconnectRevision))
             {
                 var current = _connections.Session;
                 long now = Environment.TickCount64;
@@ -523,7 +572,7 @@ internal sealed partial class TrayApp
                 bool endpointPending = (reason == "ended" || reason == "noOutput" || (reason == "unavailable" && lostSession)) &&
                     (current == null || current.Address == address) &&
                     SpotifyBridge.CanRetryResume(now, resume.RejoinUntil, resume.QuietSince);
-                if (call || endpointPending)
+                if ((call && SpotifyBridge.CanRetryResume(now, resume.RejoinUntil, resume.QuietSince)) || endpointPending)
                 {
                     _spatialResume = call ? resume with { QuietSince = null } : resume;
                     reason = resume.Reason;
@@ -536,16 +585,17 @@ internal sealed partial class TrayApp
             if (_exiting) return;
             _spotifyNoticeAddress = address;
             if (mode == "stereo" && _pcEqAddress != address) { await CloseSpotify("idle"); return; }
-            if (expected == null && Volatile.Read(ref _spatialDisconnectAddress) == address)
-                Volatile.Write(ref _spatialDisconnectAddress, 0);
             if (_connections.Session is not { State.Status: SessionStatus.Ready } session || session.Address != address ||
                 session.CallAudio || _mic.HandsFreeInUse) { await AbortStart("unavailable"); return; }
             if (_spotifySession != null && _spotifySession != session) await CloseSpotify("idle");
             string? Interruption() => _exiting || _connections.Session != session || session.State.Status != SessionStatus.Ready ? "ended" :
                 choiceRevision != Volatile.Read(ref _spatialChoiceRevision) ? "idle" :
-                Volatile.Read(ref _spatialDisconnectAddress) == address ? "idle" :
+                SpatialDisconnected(address, disconnectRevision) ? "idle" :
                 automatic && followRevision != Volatile.Read(ref _playbackFollowRevision) ? "idle" :
+                resume != null && SpotifyBridge.RejoinExpired(Environment.TickCount64, resume.RejoinUntil) ? "ended" :
+                resume != null && !SpotifyBridge.CanRetryResume(Environment.TickCount64, resume.RejoinUntil, resume.QuietSince) ? "outputChanged" :
                 session.CallAudio || _mic.HandsFreeInUse || ((expected != null || automatic) && _mic.Capturing) ? "unavailable" : null;
+            if (Interruption() is { } blocked) { await AbortStart(blocked); return; }
             if (_spotify == null)
             {
                 if (WindowsSpatialMix.Pending) await Task.Run(WindowsSpatialMix.Restore);
@@ -580,9 +630,10 @@ internal sealed partial class TrayApp
                     _spotify = await Task.Run(() => new SpotifyBridge(_spatialPlayer, output, address,
                         () => Interruption() is null, expected,
                         () => !_exiting && _connections.Session == session && session.State.Status == SessionStatus.Ready &&
-                            Volatile.Read(ref _spatialDisconnectAddress) != address && !session.CallAudio && !_mic.HandsFreeInUse,
-                        spatial: mode != "stereo", requirePair: automatic));
+                            !SpatialDisconnected(address, disconnectRevision) && !session.CallAudio && !_mic.HandsFreeInUse,
+                        spatial: mode != "stereo", requirePair: automatic, fixedRoom: mode == "fixed"));
                     _bridgeStartedAt = Environment.TickCount64;
+                    _bridgeDisconnectRevision = disconnectRevision;
                     _spotifySession = session;
                     ApplySpatialRenderPrefs(address);
                     ApplyPcEq(address);
@@ -596,7 +647,7 @@ internal sealed partial class TrayApp
             }
             if (Interruption() is { } reason) { await AbortStart(reason); return; }
             _spatialResume = null;
-            _spotify.SetSpatial(mode != "stereo");
+            _spotify.SetSpatial(mode);
             bool alreadyTracking = _spotifyMode == "tracked" && _headMotionTest?.SpatialRequest == SpotifyMotionRequest;
             if (mode == "tracked" && alreadyTracking) { SendSpotify(); return; }
             _spotifyMode = mode;
@@ -653,6 +704,19 @@ internal sealed partial class TrayApp
         if (_spatialResume is { } resume && reason != resume.Reason) _spatialResume = null;
         try { if (bridge != null) await Task.Run(bridge.Dispose); }
         catch (Exception e) { Log.Warn("spotify", $"route recovery pending: {e.Message}"); reason = "restore"; }
+        // Audio can finish even when Windows needs another attempt to restore its previous output.
+        if (bridge?.CompletedPlaybackTotals is { } totals)
+        {
+            if (session != null)
+            {
+                // The selected pair can change while the old bridge is shutting down.
+                _lastSpatialPlayback[session.Address] = totals;
+                SendSpatialPlaybackSummary(session.Address);
+            }
+            Log.Info("spatial", $"Playback queue closed ({(bridge.App.IsWindowsMix ? "Windows mix" : "per-app")}, {reason}). " +
+                $"Gaps up to 100 ms between non-silent samples: {totals.ShortGaps} ({totals.BoundaryGaps} at callback boundaries, {totals.MissingFrames} frames). " +
+                $"Overflow recoveries between non-silent samples: {totals.Overflows} ({totals.DiscardedFrames} discarded frames).");
+        }
         if ((_spatialResume != null || SpotifyRouting.AnyPending || WindowsSpatialMix.Pending) && !_exiting) _spotifyTimer.Start();
         else _spotifyTimer.Stop();
         _spotifyStatus = reason;
@@ -750,6 +814,7 @@ internal sealed partial class TrayApp
         w.WriteString("source", _spatialPlayer.Key);
         var (angle, level) = SpatialRenderPrefs(profileAddress);
         w.WriteNumber("speakerAngle", angle);
+        w.WriteString("immersion", _prefs.SpatialImmersion);
         w.WriteString("level", level);
         w.WriteStartArray("apps");
         foreach (var app in _spatialApps.Append(_spatialPlayer).Concat(savedSources).DistinctBy(app => app.Key))
@@ -790,6 +855,11 @@ internal sealed partial class TrayApp
         w.WriteString("status", _spotifyStatus);
         ulong address = _spotifySession?.Address ?? _spotifyNoticeAddress;
         w.WriteBoolean("routed", _spotify != null);
+        if (_spotify is { } bridge)
+        {
+            w.WriteNumber("inputChannels", bridge.InputChannels);
+            w.WriteNumber("inputSampleRate", bridge.InputSampleRate);
+        }
         w.WriteBoolean("pcEqEnabled", _pcEqAddress != 0 && _pcEqAddress == address);
         w.WriteBoolean("pcEqPlaying", _lastPcEqSignal && _spotify != null && _pcEqAddress == address);
         if (_spotifyStatus == "starting" && _spatialStartingMode != null)

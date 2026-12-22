@@ -1,6 +1,7 @@
 """Run Parity's non-interactive regression suites on Windows (.NET, Node, Playwright and Edge)."""
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,13 @@ def main():
     if not dotnet:
         raise SystemExit("Install the .NET SDK specified in global.json.")
     run("node", "ui/node_modules/typescript/bin/tsc", "-p", "ui/tsconfig.json")
+    # Match ParitySetup.Run even when the Python process inherited PowerShell 7 modules.
+    shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0"
+    for fixture in ("check-desktop-update.ps1", "check-usbip-task-ownership.ps1", "check-release-inputs.ps1",
+                    "check-removal-choice.ps1"):
+        subprocess.run([str(shell / "powershell.exe"), "-NoProfile", "-NonInteractive", "-ExecutionPolicy",
+                        "Bypass", "-File", f"tools/tests/{fixture}"], cwd=ROOT, check=True,
+                       env={**os.environ, "PSModulePath": str(shell / "Modules")})
     for project in sorted((ROOT / "tools/tests").glob("*/*.csproj")):
         print(project.stem, flush=True)
         run(dotnet, "run", "--project", str(project), "-c", "Release")
@@ -54,7 +62,7 @@ def main():
             raise RuntimeError(result)
         print(f"{result}. {retained:g} additional DOM nodes after 1000 replaced translated rows.", flush=True)
         page.close()
-        for harness in ("test-output-route", "test-media-timeline", "test-mic-signals", "test-mic-sample-player"):
+        for harness in ("test-fixed-room", "test-output-route", "test-media-timeline", "test-mic-signals", "test-mic-sample-player"):
             path = subprocess.check_output(["node", f"ui/tools/{harness}.mjs"], cwd=ROOT, text=True).strip()
             page = browser.new_page()
             page.goto(Path(path).as_uri())

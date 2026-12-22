@@ -39,12 +39,13 @@ const dismiss = (): void => {
 };
 
 const offerView = createOfferView({
-  onConnect: () => {
-    if ((view === 'offer' || view === 'failed') && dev) {
+  onConnect: (id, state) => {
+    if ((view === 'offer' || view === 'failed') && dev?.id === id && view === state) {
       post({ type: 'popupConnect', id: dev.id });
     }
   },
-  onSecondary: () => {
+  onSecondary: (id, state) => {
+    if (dev?.id !== id || view !== state) return;
     if (view === 'connecting') {
       post({ type: 'popupCancel' });
     } else {
@@ -54,7 +55,9 @@ const offerView = createOfferView({
 });
 const list = createOfferList({
   onPick: (id) => {
-    post({ type: 'popupConnect', id });
+    if (view === 'multi' && offers.some(offer => offer.id === id && offer.state === 'offer')) {
+      post({ type: 'popupConnect', id });
+    }
   },
   onNotNow: dismiss,
 });
@@ -126,7 +129,7 @@ const render = (): void => {
     announcer(text);
   }
   if (view === 'multi') {
-    list.render(offers);
+    list.render(offers, maxFinishes);
     setAttr(card, 'aria-label', t('popup.multiTitle'));
     if (visible && focusedOffer) {
       list.first()?.focus();

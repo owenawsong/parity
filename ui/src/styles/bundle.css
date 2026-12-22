@@ -144,24 +144,6 @@
   gap: var(--space-4);
   scrollbar-width: none;
 }
-.wp-page-enter,
-.wp-page-back {
-  --wp-page-direction: 1;
-  animation: wp-push var(--dur-slow) var(--ease-enter);
-}
-.wp-page-back {
-  --wp-page-direction: -1;
-}
-@keyframes wp-push {
-  from {
-    transform: translateX(calc(14px * var(--wp-dir, 1) * var(--wp-page-direction)));
-    opacity: 0;
-  }
-  to {
-    transform: none;
-    opacity: 1;
-  }
-}
 .wp-btn {
   appearance: none;
   border: 0;
@@ -1361,13 +1343,26 @@
   font-size: 14px;
   line-height: 20px;
 }
+html[data-reduce-motion] .wp-window *,
+html[data-reduce-motion] .wp-window *::before,
+html[data-reduce-motion] .wp-window *::after {
+  animation-duration: 1ms !important;
+  animation-iteration-count: 1 !important;
+  transition: none !important;
+}
 @media (prefers-reduced-motion: reduce) {
   .wp-window *,
+  .wp-window *::before,
+  .wp-window *::after,
   .wp-popup,
-  .wp-popup * {
+  .wp-popup *,
+  .wp-popup *::before,
+  .wp-popup *::after {
     animation-duration: 1ms !important;
     animation-iteration-count: 1 !important;
-    transition-duration: 1ms !important;
+    /* A nonzero duration implicitly animates every property on elements
+       without a transition list, including widths across layout changes. */
+    transition: none !important;
   }
   .wp-spinner {
     animation: wp-spin 1.6s linear infinite !important;
@@ -1412,11 +1407,23 @@
   .wp-list {
     border: 1px solid ButtonText;
   }
-  .wp-btn--primary {
+  /* Nested spans otherwise get a Canvas backplate over Highlight. Match the
+     system pair explicitly, including nested labels in segmented controls. */
+  .wp-btn--primary:enabled:not([aria-disabled='true']),
+  .wp-seg:not(.wp-seg--icons) .wp-seg__input:checked + .wp-seg__face {
+    forced-color-adjust: none;
     background: Highlight;
     color: HighlightText;
+    text-shadow: none;
+  }
+  .wp-btn--primary:enabled:not([aria-disabled='true']) *,
+  .wp-seg:not(.wp-seg--icons) .wp-seg__input:checked + .wp-seg__face * {
+    color: HighlightText;
+    background-color: transparent;
   }
   .wp-switch__track {
+    forced-color-adjust: none;
+    background: Canvas;
     border: 1px solid ButtonText;
   }
   .wp-switch__input:checked + .wp-switch__track {
@@ -1427,6 +1434,14 @@
   }
   .wp-switch__input:checked + .wp-switch__track .wp-switch__thumb {
     background: HighlightText;
+  }
+  .wp-switch__input:is(:disabled,[aria-disabled='true']) + .wp-switch__track {
+    border-color: GrayText;
+    background: Canvas;
+    box-shadow: none;
+  }
+  .wp-switch__input:is(:disabled,[aria-disabled='true']) + .wp-switch__track .wp-switch__thumb {
+    background: GrayText;
   }
   .wp-seg__thumb {
     background: Highlight;

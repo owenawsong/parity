@@ -4,9 +4,12 @@ import { setAttr, setChecked, setDisabled, setHidden, setText } from '../dom';
 import { t } from '../i18n';
 import { post } from '../host';
 import { Icon } from '../icons';
-import type { GestureAction, GestureSensitivity } from '../protocol';
+import type { DeviceId, GestureAction, GestureSensitivity, HeadMotion } from '../protocol';
 import type { Ctx } from '../pages/page';
 import { gesturePadOffset } from './gesturePad';
+
+const isActive = (head: HeadMotion | null): head is HeadMotion =>
+  !!head && (head.status === 'waiting' || head.status === 'calibrating' || head.status === 'ready');
 
 export const createHeadGestures = (ctx: Ctx) => {
   let group!: HTMLElement;
@@ -15,16 +18,26 @@ export const createHeadGestures = (ctx: Ctx) => {
   let practice!: HTMLButtonElement;
   let stopping = false;
   let stoppingPractice = false;
+  let startingPractice: HeadMotion | null = null;
+  let practiceStopSent = false;
   let stage!: HTMLDivElement;
   let sessionPanel!: HTMLDivElement;
-  let sessionTitle!: HTMLElement;
+  let shortcutStatus!: HTMLSpanElement;
+  let lesson!: HTMLDivElement;
+  let safeNote!: HTMLParagraphElement;
+  let align!: HTMLButtonElement;
+  let lessonSteps!: HTMLDivElement;
+  let guidance!: HTMLDivElement;
+  let direction!: HTMLElement, detail!: HTMLElement, padLabel!: HTMLSpanElement;
+  let nodLesson!: HTMLDivElement;
+  let shakeLesson!: HTMLDivElement;
   let sensitivity!: HTMLSelectElement;
   let cursor!: HTMLSpanElement;
-  let lastEvent = '';
+  let nodCount!: HTMLElement, shakeCount!: HTMLElement;
+  let practiceNods = 0, practiceShakes = 0, counted = -1;
+  let practiceSession: DeviceId | null = null;
+  let lastDetected: 'nod' | 'shake' | null = null;
   let lastPadPosition = '';
-  let highlight: Animation | undefined;
-  const nodIcon = Icon({ name: 'nod' });
-  const shakeIcon = Icon({ name: 'shake' });
   const actions = ['playPause', 'pause', 'next', 'previous', 'transparency', 'noiseCancellation', 'none'] as const;
   function actionSelect(gesture: 'nod' | 'shake') {
     const select = (
@@ -43,64 +56,119 @@ export const createHeadGestures = (ctx: Ctx) => {
   const shake = actionSelect('shake');
   const start = (playback: boolean) => {
     const d = current();
-    if (!d || !live(d)?.ready) return;
-    const shortcuts = store.headMotion?.id === d.id && store.headMotion.playback;
+    if (!d || !live(d)?.ready || stopping || startingPractice) return;
+    const head = store.headMotion;
+    const active = isActive(head) && head.id === d.id;
+    if (active && (playback || (head.practicing ?? !head.playback))) return;
+    const shortcuts = active && head.playback;
     store.headMotion = { id: d.id, status: 'waiting', samples: 0, gesture: null,
       playback: playback || !!shortcuts, practicing: !playback, count: 0, pitch: 0, yaw: 0 };
+    startingPractice = playback ? null : store.headMotion;
+    practiceStopSent = false;
     post({ type: 'startHeadMotion', id: d.id, name: playback ? 'playback' : undefined });
     ctx.update('features');
   };
-  const stop = () => {
-    if (stopping) return;
+  const stop = (practicing = false) => {
+    if (stopping || (practicing && practiceStopSent)) return;
     stopping = true;
-    stoppingPractice = sessionPanel.hasAttribute('data-practicing');
+    stoppingPractice = practicing;
+    if (practicing) practiceStopSent = true;
     post({ type: 'stopHeadMotion' });
     ctx.update('gesture');
   };
-  const remote = createSwitch('gesture-shortcuts', enabled => enabled ? start(true) : stop());
+  const remote = createSwitch('gesture-shortcuts', enabled => {
+    const head = store.headMotion;
+    if (startingPractice || (isActive(head) && (head.practicing ?? !head.playback))) {
+      ctx.update('gesture');
+      return;
+    }
+    if (enabled) start(true);
+    else stop();
+  });
   const el = (
     <section class="wp-group wp-gesture-remote" ref={group}>
       <h2 class="wp-group__title" l:text="hub.mediaGestures" />
-      <div class="wp-remote-surface">
-        <div class="wp-remote-enable">
-          <span id="gesture-shortcuts" l:text="hub.gestureShortcuts" />
-          {remote.el}
-        </div>
-        <div class="wp-remote-bindings">
-          <div data-motion="nod">{nodIcon}<strong l:text="hub.nod" />{nod}</div>
-          <div data-motion="shake">{shakeIcon}<strong l:text="hub.shake" />{shake}</div>
-        </div>
-        <div class="wp-remote-session" ref={sessionPanel}>
-          <div class="wp-motion-card__pad" aria-hidden="true" ref={stage} hidden><span class="wp-motion-card__dot" ref={cursor} /></div>
-          <div class="wp-remote-info">
-            <strong class="wp-remote-title" ref={sessionTitle} hidden />
-            <p role="status" ref={status} />
-            <p class="wp-remote-feedback" role="status" ref={feedback} hidden />
-          </div>
-          <div class="wp-remote-actions">
-            <button class="wp-btn wp-btn--secondary" type="button" ref={practice} onclick={() => {
+      <div class="wp-gesture-deck">
+        <div class="wp-gesture-trainer" ref={sessionPanel}>
+          <div class="wp-gesture-practice-head">
+            <div>
+              <h3 l:text="hub.practiceTitle" />
+              <p role="status" ref={status} />
+            </div>
+            <button class="wp-btn wp-btn--secondary wp-practice-start" type="button" ref={practice} onclick={() => {
               if (stopping) return;
-              if (sessionPanel.hasAttribute('data-practicing')) stop();
+              if (sessionPanel.hasAttribute('data-practicing')) stop(true);
               else start(false);
             }} />
           </div>
-        </div>
-        <div class="wp-remote-bindings wp-remote-sensitivity">
-          <div><Icon name="adjustments" /><label for="gesture-sensitivity" l:text="hub.sensitivity" />
-            <select id="gesture-sensitivity" class="wp-gesture-binding" ref={sensitivity}
-              aria-describedby="gesture-sensitivity-hint" onchange={() => {
-                const value = sensitivity.value as GestureSensitivity;
-                store.gestureSensitivity = value;
-                post({type:'setGestureSensitivity', value});
-                ctx.update('gesture');
-              }}>
-              <option value="low" l:text="hub.sensitivityLow" />
-              <option value="normal" l:text="hub.sensitivityNormal" />
-              <option value="high" l:text="hub.sensitivityHigh" />
-            </select>
+          <div class="wp-gesture-lesson" ref={lesson} hidden>
+            <div class="wp-gesture-field" aria-hidden="true">
+              <span ref={padLabel} />
+              <div class="wp-motion-card__pad wp-gesture-pad" ref={stage}>
+                <span class="wp-gesture-reticle" />
+                <span class="wp-motion-card__dot" ref={cursor} />
+              </div>
+            </div>
+            <div class="wp-gesture-lesson-steps" ref={lessonSteps}>
+              <span class="wp-gesture-recognized" l:text="controls.practiceCount" />
+              <div class="wp-gesture-lesson-step" ref={nodLesson}>
+                <Icon name="nod" />
+                <div><strong l:text="hub.nod" /><span l:text="controls.practiceNod" /></div>
+                <strong class="wp-practice-count" ref={nodCount} />
+              </div>
+              <div class="wp-gesture-lesson-step" ref={shakeLesson}>
+                <Icon name="shake" />
+                <div><strong l:text="hub.shake" /><span l:text="controls.practiceShake" /></div>
+                <strong class="wp-practice-count" ref={shakeCount} />
+              </div>
+            </div>
+            <div class="wp-gesture-align" ref={guidance} role="status" hidden>
+              <strong ref={direction} />
+              <span ref={detail} />
+              <div aria-hidden="true"><i /><i /><i /></div>
+            </div>
+          </div>
+          <p class="wp-sr" role="status" ref={feedback} hidden />
+          <div class="wp-gesture-practice-footer">
+            <p class="wp-gesture-safe" ref={safeNote} l:text="controls.practiceSafe" hidden />
+            <button type="button" class="wp-link wp-focusable" ref={align} hidden onclick={() => {
+              const head = store.headMotion;
+              const device = current();
+              if (!device || !live(device)?.ready || !head?.practicing || !head.practiceId ||
+                  head.id !== device.id || head.status !== 'ready' || stopping || startingPractice) return;
+              post({type: 'alignHeadMotion', id: device.id, request: head.practiceId,
+                name: guidance.hidden ? 'start' : 'cancel'});
+            }} />
           </div>
         </div>
-        <span id="gesture-sensitivity-hint" class="wp-sr" l:text="hub.sensitivityHint" />
+        <div class="wp-gesture-shortcuts">
+          <div class="wp-gesture-enable">
+            <div>
+              <span id="gesture-shortcuts" l:text="hub.gestureShortcuts" />
+              <span role="status" ref={shortcutStatus} />
+            </div>
+            {remote.el}
+          </div>
+          <div class="wp-gesture-bindings">
+            <div><Icon name="nod" /><strong l:text="hub.nod" />{nod}</div>
+            <div><Icon name="shake" /><strong l:text="hub.shake" />{shake}</div>
+          </div>
+        </div>
+        <div class="wp-gesture-sensitivity">
+          <label for="gesture-sensitivity" l:text="hub.sensitivity" />
+          <select id="gesture-sensitivity" class="wp-gesture-binding" ref={sensitivity}
+            aria-describedby="gesture-sensitivity-hint" onchange={() => {
+              const value = sensitivity.value as GestureSensitivity;
+              store.gestureSensitivity = value;
+              post({type:'setGestureSensitivity', value});
+              ctx.update('gesture');
+            }}>
+            <option value="low" l:text="hub.sensitivityLow" />
+            <option value="normal" l:text="hub.sensitivityNormal" />
+            <option value="high" l:text="hub.sensitivityHigh" />
+          </select>
+          <p id="gesture-sensitivity-hint" l:text="hub.sensitivityHint" />
+        </div>
       </div>
     </section>
   ) as HTMLElement;
@@ -127,25 +195,53 @@ export const createHeadGestures = (ctx: Ctx) => {
     const ready = st?.ready === true;
     const wearing = st?.ear.left === 'inEar' && st?.ear.right === 'inEar';
     const head = store.headMotion?.id === d.id && ready ? store.headMotion : null;
-    const active = !!head && (head.status === 'waiting' || head.status === 'calibrating' || head.status === 'ready');
+    const active = isActive(head);
     const idle = !head || head.status === 'stopped' || head.status === 'finished';
-    const practicing = active && (head.practicing ?? !head.playback);
+    const reportedPractice = active && (head.practicing ?? !head.playback);
+    // An older playback report may arrive before Start is acknowledged. Keep
+    // the practice intent until motion acknowledges it or the session ends.
+    if (startingPractice && (!active || head.id !== startingPractice.id ||
+        (head !== startingPractice && (reportedPractice || practiceStopSent)))) startingPractice = null;
+    const practicing = active && (reportedPractice || !!startingPractice);
+    const alignment = practicing && !startingPractice && !stopping ? head.alignment : null;
+    const step = alignment === 'center' || alignment === 'lift' || alignment === 'return' ? alignment : null;
     const shortcutsActive = active && head.playback;
-    if (!active || (stoppingPractice && !practicing)) stopping = stoppingPractice = false;
-    const hint = stopping ? 'hub.stopping' : !ready ? 'controls.gestureOffline' :
-      !assigned && !active ? 'hub.assignGesture' : !wearing && !active ? 'hub.wearBoth'
-      : idle ? 'hub.remoteIdle' : practicing && shortcutsActive && head.status === 'ready' ? 'hub.practicePausedShortcuts'
-      : head.status === 'ready' && shortcutsActive ? 'hub.remoteOn'
-      : head.status === 'spatialBusy' ? 'hub.spatialBusy' : `audioMotion.head.${head.status}` as const;
+    if (practicing && practiceStopSent) stopping = stoppingPractice = true;
+    else if (!active || (stoppingPractice && !practicing)) stopping = stoppingPractice = false;
+    const failed = !!head && !active && !idle;
+    const motionHint = head?.status === 'spatialBusy' ? 'hub.spatialBusy' :
+      head ? `audioMotion.head.${head.status}` as const : 'controls.practiceIntro';
+    const hint = stopping && stoppingPractice ? 'hub.stopping' :
+      !ready ? 'controls.gestureOffline' : failed ? motionHint :
+      startingPractice ? 'audioMotion.head.waiting' :
+      practicing && head.status !== 'ready' ? motionHint :
+      step ? 'controls.alignIntro' : alignment === 'saved' ? 'controls.alignSaved' :
+      alignment === 'unsaved' ? 'controls.alignUnsaved' : alignment === 'retry' ? 'controls.alignRetry' :
+      practicing ? 'controls.practiceCenter' : 'controls.practiceIntro';
+    const shortcutHint = stopping && !stoppingPractice ? 'hub.stopping' :
+      practicing && shortcutsActive ? 'hub.practicePausedShortcuts' :
+      active && shortcutsActive ? head.status === 'ready' ? 'hub.remoteOn' : motionHint :
+      !assigned ? 'hub.assignGesture' : !wearing && ready ? 'hub.wearBoth' : 'controls.shortcutsSaved';
     setAttr(sessionPanel, 'data-practicing', practicing ? 'true' : null);
-    setHidden(sessionTitle, !active);
-    if (active) setText(sessionTitle, t(practicing ? 'hub.practiceTitle' :
-      head.status === 'ready' ? 'hub.shortcutsActive' : 'hub.startingShortcuts'));
-    setText(status, t(hint));
-    setHidden(stage, !practicing);
+    setHidden(lesson, !practicing);
+    setHidden(safeNote, !practicing || shortcutsActive);
+    setHidden(align, !practicing || !reportedPractice || !head.practiceId || !!startingPractice || stopping);
+    setDisabled(align, head?.status !== 'ready');
+    setText(align, t(step ? 'home.cancel' : 'controls.align'));
+    setText(padLabel, t(step ? 'controls.alignTarget' : 'controls.practiceLive'));
+    setHidden(guidance, !step);
+    setAttr(lessonSteps, 'aria-hidden', step ? 'true' : null);
+    setAttr(stage, 'data-align', step);
+    if (step) {
+      setAttr(guidance, 'data-step', step);
+      setText(direction, t(`controls.align.${step}`));
+      setText(detail, t(`controls.align.${step}Hint`));
+    }
+    setAttr(sessionPanel, 'data-failed', failed ? 'true' : null);
     if (practicing) {
-      setAttr(stage, 'data-ready', head.status === 'ready' ? 'true' : null);
-      const { x, y } = gesturePadOffset(head.yaw, head.pitch);
+      setAttr(stage, 'data-ready', head.status === 'ready' && !startingPractice ? 'true' : null);
+      setAttr(stage, 'data-reduced', store.reduceMotion ? 'true' : null);
+      const { x, y } = step ? { x: 0, y: step === 'lift' ? -24 : 0 } : gesturePadOffset(head.yaw, head.pitch);
       const position = `translate3d(${x}px,${y}px,0)`;
       if (lastPadPosition !== position) {
         cursor.style.transform = position;
@@ -153,31 +249,50 @@ export const createHeadGestures = (ctx: Ctx) => {
       }
     }
     const result = head?.mediaResult;
-    const message = practicing && head.gesture ? t(`audioMotion.${head.gesture}`, { count: head.count }) :
-      shortcutsActive && !practicing && result ? t(`hub.result.${result}`) : '';
-    setText(feedback, message);
-    setHidden(status, !!message);
-    setHidden(feedback, !message);
-    const event = active && head.gesture ? `${head.id}/${head.count}/${head.gesture}` : '';
-    if (event !== lastEvent) {
-      lastEvent = event;
-      highlight?.cancel();
-      if (event && !store.reduceMotion && !matchMedia('(prefers-reduced-motion: reduce)').matches)
-        highlight = (head?.gesture === 'nod' ? nodIcon : shakeIcon).animate(
-          [{ transform: 'scale(1)' }, { transform: 'scale(1.14)' }, { transform: 'scale(1)' }],
-          { duration: 230, easing: 'ease-out' });
+    if (practiceSession !== (practicing ? d.id : null)) {
+      practiceSession = practicing ? d.id : null;
+      practiceNods = practiceShakes = 0;
+      counted = -1;
+      lastDetected = null;
+      setText(feedback, '');
     }
-    setChecked(remote.input, shortcutsActive && !stopping);
+    if (practicing) {
+      if (reportedPractice && !startingPractice && head.gesture && head.status === 'ready' && head.count > counted) {
+        counted = head.count;
+        if (head.gesture === 'nod') practiceNods++;
+        else if (head.gesture === 'shake') practiceShakes++;
+        lastDetected = head.gesture;
+      }
+      setText(nodCount, String(practiceNods));
+      setText(shakeCount, String(practiceShakes));
+      setAttr(nodCount, 'aria-label', t('controls.practiceDetected', { count: practiceNods }));
+      setAttr(shakeCount, 'aria-label', t('controls.practiceDetected', { count: practiceShakes }));
+      setAttr(nodLesson, 'data-detected', practiceNods > 0 ? 'true' : null);
+      setAttr(shakeLesson, 'data-detected', practiceShakes > 0 ? 'true' : null);
+      const canPractice = head.status === 'ready' && !startingPractice && !step;
+      setAttr(nodLesson, 'data-target', canPractice && !practiceNods ? 'true' : null);
+      setAttr(shakeLesson, 'data-target', canPractice && practiceNods > 0 && !practiceShakes ? 'true' : null);
+      setAttr(stage, 'data-target', !canPractice ? null : !practiceNods ? 'nod' : !practiceShakes ? 'shake' : null);
+      if (lastDetected) setText(feedback, t(`audioMotion.${lastDetected}`, {
+        count: lastDetected === 'nod' ? practiceNods : practiceShakes }));
+    }
+    setText(status, t(!alignment && practicing && !stopping && head.status === 'ready' && practiceNods && practiceShakes ?
+      'controls.practiceSuccess' : hint));
+    setText(shortcutStatus, t(shortcutsActive && !practicing && !stopping && result ? `hub.result.${result}` : shortcutHint));
+    setHidden(feedback, !practicing || (!practiceNods && !practiceShakes));
+    setChecked(remote.input, shortcutsActive && (!stopping || stoppingPractice));
     setDisabled(remote.input, !ready || practicing || stopping || (!shortcutsActive && (!wearing || !assigned)));
     setText(practice, t(practicing ? 'hub.stopPractice' : 'hub.practice'));
-    setDisabled(practice, !ready || stopping);
-    setAttr(practice, 'aria-disabled', practicing && stopping ? 'true' : null);
+    setDisabled(practice, !ready);
+    setAttr(practice, 'aria-disabled', stopping ? 'true' : null);
   };
   const leave = () => {
-    highlight?.cancel();
-    if (store.headMotion && (store.headMotion.practicing || !store.headMotion.playback)) {
-      post({ type: 'stopHeadMotion' });
-      if (!store.headMotion.playback) store.headMotion = null;
+    practiceSession = null;
+    const head = store.headMotion;
+    if (isActive(head) && ((head.practicing ?? !head.playback) || startingPractice?.id === head.id)) {
+      // A second Stop after the host resumes playback would disable the
+      // shortcuts themselves. Button and navigation share one stop request.
+      stop(true);
     }
   };
   return { el, render, leave };

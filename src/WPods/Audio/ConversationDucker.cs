@@ -5,7 +5,7 @@ using Timer = System.Threading.Timer;
 namespace WPods.Audio;
 
 /// <summary>
-/// Conversation awareness on the host, relative to the default console render endpoint's master volume at the start
+/// Conversation awareness on the host, relative to the pair's verified multimedia endpoint volume at the start
 /// of the conversation (the "start" volume). The AirPods report a 0x4B level (Apple captures: 1/2 = person started
 /// speaking, lowest volume; intermediate values = intermediate volume; 8/9 = normal): level 1 or 2 starts an episode
 /// and sets start x DuckPercent / 100 (the pair's "Lower media to" host setting); levels 3..7 step back up toward the
@@ -17,12 +17,8 @@ namespace WPods.Audio;
 /// starts is restored. Also restores when the feature is turned off, the session detaches and on
 /// <see cref="Dispose"/>. Create before <see cref="ConnectionManager.Start"/>.
 /// </summary>
-public sealed unsafe partial class ConversationDucker : IDisposable
+public sealed class ConversationDucker : IDisposable
 {
-    private const int ClsctxInprocServer = 0x1;
-    private const int ClsctxAll = 0x17;
-    private const int RenderFlow = 0; // eRender
-    private const int ConsoleRole = 0; // eConsole
     private const int NoRequest = 0;
     private const int RestoreRequest = -1;
     private const int QuietRequest = -2; // no level for QuietMs after a 3..7 step
@@ -31,21 +27,24 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     private const int QuietMs = 2000;
     private const float SameVolumeTolerance = 0.005f;
 
-    private static readonly Guid MmDeviceEnumeratorClass = new("BCDE0395-E52F-467C-8E3D-C4579291692E");
-    private static readonly Guid MmDeviceEnumeratorInterface = new("A95664D2-9614-4F35-A746-DE8DB63617E6");
-    private static readonly Guid AudioEndpointVolumeInterface = new("5CDF2C82-841E-4546-9722-0CF74078229A");
-
+    private static readonly Guid VolumeContext = Guid.NewGuid();
+    private sealed record Request(int Level, AapSession? Owner);
+    private readonly ConnectionManager _connections;
+    private readonly MicPipeline _mic;
+    private volatile bool _disposed;
     private readonly SettingsStore _settings;
     private readonly Lock _lock = new();
     private readonly Timer _quiet;
     private AapSession? _session;
-    private int _pending; // a level 1..7, RestoreRequest, QuietRequest or NoRequest
+    private Action<DeviceChange>? _changed;
+    private Request? _pending;
     private bool _reapply; // DuckPercent changed during an episode
     private volatile bool _capturing; // an app captures from the virtual mic
     private volatile int _percent; // DuckPercent of the last volume set
     // Under _lock (COM work runs on thread-pool threads, which are MTA).
-    private void* _enumerator;
-    private void* _volume;
+    private AudioEndpoints.IAudioEndpointVolume? _volume;
+    private string? _endpoint;
+    private AapSession? _episode;
     private float _start;
     private int _level; // last level applied in this episode
     private float _set = float.NaN; // last volume WPods set in this episode
@@ -53,7 +52,10 @@ public sealed unsafe partial class ConversationDucker : IDisposable
 
     public ConversationDucker(ConnectionManager connections, MicPipeline mic)
     {
+        _connections = connections;
+        _mic = mic;
         _settings = connections.Settings;
+        DefaultOutputWatcher.PlaybackRouteChanged += OnRouteChanged;
         _quiet = new Timer(static s => ((ConversationDucker)s!).OnQuiet(), this, Timeout.Infinite, Timeout.Infinite);
         connections.Attached += OnAttached;
         connections.Detached += OnDetached;
@@ -75,7 +77,14 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     /// <summary>Restores the volume synchronously (call on exit).</summary>
     public void Dispose()
     {
-        Volatile.Write(ref _pending, RestoreRequest);
+        if (_disposed) return;
+        _disposed = true;
+        DefaultOutputWatcher.PlaybackRouteChanged -= OnRouteChanged;
+        _connections.Attached -= OnAttached;
+        _connections.Detached -= OnDetached;
+        _settings.HostSettingsChanged -= OnHostSettingsChanged;
+        _mic.CaptureChanged -= OnCaptureChanged;
+        if (_session is { } session) session.Changed -= _changed;
         // Waited on a thread-pool thread: the COM objects were created in the MTA.
         Task.Run(Run).Wait();
         // Last: the restore ends the episode through _quiet. A later OnQuiet only queues a Run that finds nothing active.
@@ -85,19 +94,26 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     private void OnAttached(AapSession session)
     {
         Volatile.Write(ref _session, session);
-        session.Changed += OnChanged;
+        _changed = change => OnChanged(session, change);
+        session.Changed += _changed;
     }
 
     private void OnDetached(AapSession session)
     {
-        session.Changed -= OnChanged;
+        session.Changed -= _changed;
+        _changed = null;
         Interlocked.CompareExchange(ref _session, null, session);
         Post(RestoreRequest);
     }
 
-    private void OnChanged(DeviceChange change)
+    private void OnRouteChanged()
     {
-        if (Volatile.Read(ref _session) is not { } session)
+        if (_active) Queue();
+    }
+
+    private void OnChanged(AapSession session, DeviceChange change)
+    {
+        if (Volatile.Read(ref _session) != session)
         {
             return;
         }
@@ -110,12 +126,12 @@ public sealed unsafe partial class ConversationDucker : IDisposable
                 >= 1 and <= LastStepLevel => level.Value,
                 8 or 9 => RestoreRequest,
                 _ => NoRequest,
-            });
+            }, session);
         }
         if ((change & DeviceChange.Settings) != 0 && _active && session.State.ConversationAwareness == false)
         {
             Log.Info("ducker", "conversation awareness turned off");
-            Post(RestoreRequest);
+            Post(RestoreRequest, session);
         }
     }
 
@@ -145,20 +161,20 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     // Only when nothing is pending: a pending level means the conversation went on, a pending restore covers it.
     private void OnQuiet()
     {
-        if (Interlocked.CompareExchange(ref _pending, QuietRequest, NoRequest) == NoRequest)
+        if (Interlocked.CompareExchange(ref _pending, new Request(QuietRequest, Volatile.Read(ref _session)), null) == null)
         {
             Queue();
         }
     }
 
     // Latest request wins; Changed may run on the caller's (UI) thread, so COM work is moved to the pool.
-    private void Post(int request)
+    private void Post(int request, AapSession? owner = null)
     {
         if (request == NoRequest)
         {
             return;
         }
-        Volatile.Write(ref _pending, request);
+        Volatile.Write(ref _pending, new Request(request, owner));
         Queue();
     }
 
@@ -168,15 +184,26 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     {
         lock (_lock)
         {
-            int request = Interlocked.Exchange(ref _pending, NoRequest);
+            var next = Interlocked.Exchange(ref _pending, null);
+            var current = Volatile.Read(ref _session);
             bool reapply = Interlocked.Exchange(ref _reapply, false);
+            // A new pair can report speech before the detach worker runs.
+            // Its first level must not inherit the previous pair's start gain.
+            if (_active && (_episode != current || current != _connections.Session)) Restore();
+            if (_disposed || _capturing || current?.State.ConversationAwareness == false)
+            {
+                Restore();
+                return;
+            }
+            if (next?.Owner != null && next.Owner != current) return;
+            int request = next?.Level ?? NoRequest;
             if (request == RestoreRequest)
             {
                 Restore();
             }
             else if (request > NoRequest)
             {
-                Apply(request); // reads the current DuckPercent, so it covers a reapply
+                if (current != null) Apply(current, request);
             }
             else
             {
@@ -186,10 +213,8 @@ public sealed unsafe partial class ConversationDucker : IDisposable
                     Log.Info("ducker", $"no level for {QuietMs} ms after level {_level}");
                     Restore();
                 }
-                if (reapply)
-                {
-                    Reapply();
-                }
+                if (_active && current != null && OutputFor(current) != _endpoint) Restore();
+                if (reapply) Reapply();
             }
         }
     }
@@ -202,8 +227,7 @@ public sealed unsafe partial class ConversationDucker : IDisposable
         }
         if (IsStillOurs())
         {
-            SetVolume(_start);
-            Log.Info("ducker", $"restore to {_start:0.00}");
+            if (SetVolume(_start)) Log.Info("ducker", $"restore to {_start:0.00}");
         }
         else
         {
@@ -214,16 +238,10 @@ public sealed unsafe partial class ConversationDucker : IDisposable
 
     // Level 1/2 starts an episode (saves the start volume, keeps the endpoint until the restore); 3..7 only step a
     // running episode and arm the quiet timer, 1/2 disarm it. Nothing starts while an app captures from the mic.
-    private void Apply(int level)
+    private void Apply(AapSession session, int level)
     {
-        // Detached: a restore is pending.
-        if (Volatile.Read(ref _session) is not { } session)
+        if (session != _connections.Session || session != Volatile.Read(ref _session) || session.State.Status != SessionStatus.Ready)
         {
-            return;
-        }
-        if (_capturing)
-        {
-            Log.Info("ducker", $"level {level} ignored: mic in use");
             Restore();
             return;
         }
@@ -233,7 +251,7 @@ public sealed unsafe partial class ConversationDucker : IDisposable
             {
                 return;
             }
-            if (!TryOpenEndpoint())
+            if (!TryOpenEndpoint(session))
             {
                 Log.Warn("ducker", "duck skipped: default render endpoint not available");
                 return;
@@ -244,15 +262,10 @@ public sealed unsafe partial class ConversationDucker : IDisposable
                 EndEpisode();
                 return;
             }
+            _episode = session;
             _start = start;
             _active = true;
             Log.Info("ducker", $"episode start: volume {start:0.00}");
-        }
-        else if (!IsStillOurs())
-        {
-            Log.Info("ducker", $"level {level}: volume changed by the user while ducked, kept; episode ended");
-            EndEpisode();
-            return;
         }
         _level = level;
         _quiet.Change(level > LowestLevel ? QuietMs : Timeout.Infinite, Timeout.Infinite);
@@ -267,12 +280,6 @@ public sealed unsafe partial class ConversationDucker : IDisposable
         {
             return;
         }
-        if (!IsStillOurs())
-        {
-            Log.Info("ducker", "lower to changed: volume changed by the user while ducked, kept; episode ended");
-            EndEpisode();
-            return;
-        }
         SetLevelVolume(session, $"lower to changed, level {_level}");
     }
 
@@ -283,7 +290,28 @@ public sealed unsafe partial class ConversationDucker : IDisposable
         float ducked = _start * percent / 100f;
         float volume = ducked + (_start - ducked) * Recovery[_level];
         _percent = percent;
-        SetVolume(volume);
+        // Pin the handle and validate its identity again after opening it.
+        // Never retarget an in-flight conversation to a new default output.
+        if (OutputFor(session) != _endpoint || _disposed || _capturing ||
+            session != _connections.Session || session != Volatile.Read(ref _session) ||
+            session.State.Status != SessionStatus.Ready || session.State.ConversationAwareness == false)
+        {
+            Restore();
+            return;
+        }
+        // A manual slider adjustment can happen even during the first lookup.
+        var expected = float.IsNaN(_set) ? _start : _set;
+        if (!TryGetVolume(out float current) || MathF.Abs(current - expected) > SameVolumeTolerance)
+        {
+            Log.Info("ducker", $"{reason}: volume changed during verification, kept; episode ended");
+            EndEpisode();
+            return;
+        }
+        if (!SetVolume(volume))
+        {
+            Restore();
+            return;
+        }
         Log.Info("ducker", $"{reason}: lower to {percent} % = {ducked:0.00}, volume {volume:0.00} (start {_start:0.00})");
     }
 
@@ -291,67 +319,58 @@ public sealed unsafe partial class ConversationDucker : IDisposable
     private bool IsStillOurs() =>
         !float.IsNaN(_set) && TryGetVolume(out float current) && MathF.Abs(current - _set) <= SameVolumeTolerance;
 
-    private bool TryOpenEndpoint()
+    private static string? OutputFor(AapSession session)
     {
-        if (_enumerator is null)
+        try
         {
-            void* enumerator;
-            if (CoCreateInstance(MmDeviceEnumeratorClass, null, ClsctxInprocServer, MmDeviceEnumeratorInterface, &enumerator) < 0)
-            {
-                return false;
-            }
-            _enumerator = enumerator;
+            return AudioEndpoints.ReadPlaybackOutput(session.Address) is { OnPair: true } route ? route.Id : null;
         }
-        void* device;
-        // IMMDeviceEnumerator::GetDefaultAudioEndpoint
-        if (((delegate* unmanaged<void*, int, int, void**, int>)Slot(_enumerator, 4))(_enumerator, RenderFlow, ConsoleRole, &device) < 0)
+        catch (Exception e) when (e is COMException or InvalidCastException) { return null; }
+    }
+
+    private bool TryOpenEndpoint(AapSession session)
+    {
+        var id = OutputFor(session);
+        if (id == null) return false;
+        try
         {
-            return false;
+            _volume = AudioEndpoints.OpenOutputVolume(id);
+            if (_volume == null) return false;
+            _endpoint = id;
+            return true;
         }
-        void* volume;
-        Guid iid = AudioEndpointVolumeInterface;
-        // IMMDevice::Activate
-        int hr = ((delegate* unmanaged<void*, Guid*, int, void*, void**, int>)Slot(device, 3))(device, &iid, ClsctxAll, null, &volume);
-        Release(device);
-        if (hr < 0)
-        {
-            return false;
-        }
-        _volume = volume;
-        return true;
+        catch (Exception e) when (e is COMException or InvalidCastException) { return false; }
     }
 
     private void EndEpisode()
     {
         _quiet.Change(Timeout.Infinite, Timeout.Infinite);
-        Release(_volume);
+        if (_volume != null && Marshal.IsComObject(_volume)) Marshal.ReleaseComObject(_volume);
         _volume = null;
+        _endpoint = null;
+        _episode = null;
         _set = float.NaN;
         _active = false;
     }
 
-    // IAudioEndpointVolume::GetMasterVolumeLevelScalar
     private bool TryGetVolume(out float level)
     {
-        float value;
-        bool ok = ((delegate* unmanaged<void*, float*, int>)Slot(_volume, 9))(_volume, &value) >= 0;
-        level = value;
-        return ok;
-    }
-
-    // IAudioEndpointVolume::SetMasterVolumeLevelScalar
-    private void SetVolume(float level)
-    {
-        if (((delegate* unmanaged<void*, float, Guid*, int>)Slot(_volume, 7))(_volume, level, null) >= 0)
+        level = 0;
+        try
         {
-            _set = level;
+            return _volume != null && _volume.GetMasterVolumeLevelScalar(out level) >= 0 && level is >= 0 and <= 1;
         }
+        catch (Exception e) when (e is COMException or InvalidCastException) { return false; }
     }
 
-    private static void* Slot(void* instance, int slot) => (*(void***)instance)[slot];
-
-    private static void Release(void* instance) => ((delegate* unmanaged<void*, uint>)Slot(instance, 2))(instance);
-
-    [LibraryImport("ole32.dll")]
-    private static partial int CoCreateInstance(in Guid classId, void* outer, int context, in Guid interfaceId, void** instance);
+    private bool SetVolume(float level)
+    {
+        try
+        {
+            if (_volume == null || _volume.SetMasterVolumeLevelScalar(level, in VolumeContext) < 0) return false;
+            _set = level;
+            return true;
+        }
+        catch (Exception e) when (e is COMException or InvalidCastException) { return false; }
+    }
 }

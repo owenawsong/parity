@@ -20,18 +20,25 @@ const result = await build({
       Date.now = () => clock;
       let nextId = 0;
       const timers = new Map();
-      window.setTimeout = (callback) => { timers.set(++nextId, callback); return nextId; };
+      window.setTimeout = (callback, delay) => { timers.set(++nextId, { callback, at: clock + delay }); return nextId; };
       window.clearTimeout = (id) => timers.delete(id);
-      const tick = () => {
-        const due = [...timers.values()];
-        timers.clear();
-        clock += 250;
-        for (const callback of due) callback();
+      const tick = (elapsed = 250) => {
+        clock += elapsed;
+        for (const [id, { callback, at }] of [...timers]) {
+          if (at > clock) continue;
+          timers.delete(id);
+          callback();
+        }
       };
       let intersection;
+      let observing = false;
       window.IntersectionObserver = class {
-        constructor(callback) { intersection = isIntersecting => callback([{ isIntersecting }]); }
-        observe() {}
+        constructor(callback) {
+          intersection = isIntersecting => { if (observing) callback([{ isIntersecting }]); };
+        }
+        observe() { observing = true; }
+        disconnect() { observing = false; }
+        takeRecords() { return []; }
       };
       let hidden = false;
       Object.defineProperty(document, 'hidden', { get: () => hidden });
@@ -47,11 +54,18 @@ const result = await build({
       const meter = createMediaTimeline();
       document.body.append(meter.el);
       const slider = meter.el.querySelector('input');
+      const rangeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+      let sliderWrites = 0;
+      Object.defineProperty(slider, 'value', {
+        get() { return rangeValue.get.call(this); },
+        set(value) { sliderWrites++; rangeValue.set.call(this, value); },
+      });
       const elapsed = meter.el.querySelector('.wp-media-time__label');
       const observer = new MutationObserver(() => {});
       observer.observe(meter.el, { attributes: true, childList: true, subtree: true });
 
       try {
+        assert(!observing, 'An inactive timeline should not watch for intersections.');
         meter.render();
         intersection(true);
         observer.takeRecords();
@@ -75,6 +89,13 @@ const result = await build({
         assert(window.sent?.type === 'seekMedia' && window.sent.positionMs === 11000,
           'Arrow Right should seek from 0:06 to 0:11.');
         assert(elapsed.textContent === '0:11', 'The pending seek should display 0:11.');
+        const scheduledAfterSeek = nextId;
+        for (let i = 0; i < 7; i++) tick();
+        assert(nextId === scheduledAfterSeek && elapsed.textContent === '0:11',
+          'A pending seek should wait for confirmation without quarter-second repaints.');
+        tick(50);
+        assert(elapsed.textContent === '0:07' && timers.size === 1,
+          'An unconfirmed seek should restore extrapolated playback at the confirmation deadline.');
 
         store.mediaTimeline = { ...reading, positionMs: 11000, observedAtMs: clock, minSeekMs: 1000, maxSeekMs: 17000 };
         meter.render();
@@ -88,24 +109,56 @@ const result = await build({
         hidden = true;
         document.dispatchEvent(new Event('visibilitychange'));
         assert(timers.size === 0, 'Hidden playback should have no timer.');
+        observer.takeRecords();
+        const writesBeforeHidden = sliderWrites;
+        for (let i = 0; i < repeats; i++) {
+          store.mediaTimeline = { ...reading, positionMs: 13000 + i, observedAtMs: clock };
+          meter.render();
+        }
+        const hiddenMutations = observer.takeRecords().length;
+        assert(hiddenMutations === 0 && sliderWrites === writesBeforeHidden && elapsed.textContent === '0:11',
+          'Snapshots in a hidden document should leave the timeline DOM untouched.');
         hidden = false;
         document.dispatchEvent(new Event('visibilitychange'));
-        assert(timers.size === 1, 'Visible playback should resume scheduling progress.');
+        assert(timers.size === 1 && elapsed.textContent === '0:13',
+          'Visible playback should display the latest snapshot and resume scheduling progress.');
+        store.windowVisible = false;
+        store.mediaTimeline = { ...reading, positionMs: 14000, observedAtMs: clock };
+        meter.render();
+        assert(timers.size === 0 && elapsed.textContent === '0:13',
+          'The host visibility flag should suspend a timeline even before the window class changes.');
+        store.windowVisible = true;
+        meter.render();
+        assert(timers.size === 1 && elapsed.textContent === '0:14', 'Showing the host window should refresh the timeline.');
         document.body.classList.add('is-hidden');
         meter.render();
         assert(timers.size === 0, 'The Windows host hiding the window should cancel progress.');
         document.body.classList.remove('is-hidden');
         document.documentElement.dataset.presentation = 'tray';
+        store.mediaTimeline = { ...reading, positionMs: 15000, observedAtMs: clock };
         meter.render();
-        assert(timers.size === 0, 'The tray panel should have no progress timer.');
+        assert(timers.size === 0 && elapsed.textContent === '0:14', 'The tray panel should leave the timeline suspended.');
         document.documentElement.dataset.presentation = 'full';
         meter.render();
-        assert(timers.size === 1, 'Restoring the main window should resume progress.');
+        assert(timers.size === 1 && elapsed.textContent === '0:15', 'Restoring the main window should resume progress.');
         meter.leave();
-        assert(timers.size === 0, 'Leaving the page should cancel progress.');
+        assert(timers.size === 0 && !observing, 'Leaving the page should cancel progress and intersection monitoring.');
+        meter.render();
+        assert(observing && timers.size === 0, 'Re-entering should wait for a fresh intersection before scheduling.');
+        intersection(true);
+        assert(timers.size === 1, 'Progress should restart when the timeline intersects again.');
+
+        media.playing = false;
+        store.mediaTimeline = { ...reading, positionMs: 15000, maxSeekMs: 12000 };
+        meter.render();
+        const writesBeforeClamp = sliderWrites;
+        for (let i = 0; i < repeats; i++) meter.render();
+        assert(sliderWrites === writesBeforeClamp && slider.value === '12000' && elapsed.textContent === '0:15',
+          'A paused position outside the seek window should keep the slider clamped without repeated value writes.');
 
         report.textContent = 'Playback timeline: ' + paused + ' DOM mutations across ' + repeats +
-          ' unchanged paused snapshots; ' + playing + ' across four playing ticks.';
+          ' unchanged paused snapshots; ' + playing + ' across four playing ticks; ' +
+          hiddenMutations + ' across ' + repeats + ' hidden snapshots.';
         if (window.checkMutations) {
           assert(paused === 0 && playing <= 6, 'Redundant playback timeline mutations returned.');
         }

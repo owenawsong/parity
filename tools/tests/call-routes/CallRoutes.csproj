@@ -12,6 +12,8 @@
     <Compile Include="../../../src/WPods/Audio/ActiveMicrophoneRoutes.cs" />
     <Compile Include="../../../src/WPods/Audio/SpatialApp.cs" />
     <Compile Include="../../../src/WPods/Audio/SpotifyRouting.cs" />
+    <Compile Include="../../../src/WPods/Audio/WindowsSpatialMix.cs" />
     <Compile Include="../../../src/WPods/Core/AppIdentity.cs" />
+    <Compile Include="../../../src/WPods/Core/HandsFreeAttachPolicy.cs" />
   </ItemGroup>
 </Project>

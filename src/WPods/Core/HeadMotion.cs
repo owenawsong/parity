@@ -4,9 +4,10 @@ using System.Numerics;
 namespace WPods.Core;
 
 /// <summary>Recognizes a deliberate departure from neutral and return, during a short manual test.</summary>
-internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch = false)
+internal sealed class HeadMotion(bool spatial = false, bool reversePracticePitch = false)
 {
     private const int GestureCalibrationSamples = 12;
+    private const int GestureSampleGapMs = 8;
     // Some AirPods deliver motion at 5 Hz even after a faster stream was
     // requested. Accept two coherent reports at that cadence with BLE jitter.
     private const int SpatialCenterGapMs = 320;
@@ -22,7 +23,9 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
     private long _cooldown;
     private bool _crossAxis;
     private int _direction;
-    private bool _reversed;
+    private bool _departureConfirmed;
+    private long? _reverseStarted;
+    private bool _reverseConfirmed;
     private int _stableSamples;
     private long _lastSample;
     private long _anchorAt;
@@ -34,6 +37,7 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
     private bool _awaitNeutral;
     private Quaternion _neutral;
     private Quaternion _attitude = Quaternion.Identity, _centerInverse = Quaternion.Identity;
+    private Quaternion _filtered = Quaternion.Identity;
     private Quaternion _latestOrientation;
     private (Quaternion Attitude, long At)? _suspectOrientation;
     private Vector3 _forward;
@@ -50,9 +54,90 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
     internal double SpatialRoll => _roll;
     internal int Gestures => _gestures;
     internal long LastSample => _lastSample;
-    // Positive detector pitch means raising the chin relative to its starting position.
-    internal int GesturePitchUp => (int)Math.Clamp(Math.Round(invertPracticePitch ? -_pitch : _pitch), -25, 25);
+    // Only the practice display uses this correction. A nod can start in either
+    // direction. The model name and the chosen report service do not set polarity.
+    internal bool ReversePracticePitch { get; private set; } = reversePracticePitch;
+    internal int GesturePitchUp => (int)Math.Clamp(Math.Round(ReversePracticePitch ? -_pitch : _pitch), -25, 25);
     internal int Yaw => (int)Math.Clamp(Math.Round(_yaw), -25, 25);
+
+    internal string? Alignment { get; private set; }
+    private long _alignStarted, _stepStarted, _heldFrom;
+    private int _upSign;
+    private double _alignCenterPitch, _alignCenterYaw;
+    private Quaternion? _gestureOrientation;
+
+    internal void AlignPractice(bool start, long now)
+    {
+        if (spatial || (start && !Calibrated)) return;
+        Alignment = start ? "center" : null;
+        _alignStarted = _stepStarted = now;
+        _heldFrom = -1;
+        _upSign = 0;
+        _axis = null;
+        _awaitNeutral = true;
+    }
+
+    // The host consumes a result once, on its UI thread. A partial attempt,
+    // a sideways movement or a paused stream cannot overwrite an earlier result.
+    internal bool? TakePracticeAlignment()
+    {
+        if (Alignment != "complete") return null;
+        Alignment = "saved";
+        return ReversePracticePitch = _upSign < 0;
+    }
+
+    internal void PracticeSaveFailed() => Alignment = "unsaved";
+
+    private bool AlignSample(long now, double rawPitch, double rawYaw, bool neutral)
+    {
+        if (Alignment == "complete") return true;
+        if (Alignment is not ("center" or "lift" or "return")) return false;
+        if (now - _alignStarted > 11_000)
+        {
+            Alignment = "retry";
+            return true;
+        }
+        // Shortcuts may have been active since before the user changed posture.
+        // A deliberate alignment establishes today's center from still samples.
+        if (Alignment == "center")
+        {
+            if (_heldFrom < 0 || Math.Abs(rawPitch - _alignCenterPitch) > 2 ||
+                Math.Abs(rawYaw - _alignCenterYaw) > 2)
+            {
+                _alignCenterPitch = rawPitch;
+                _alignCenterYaw = rawYaw;
+                _heldFrom = now;
+            }
+            if (now - _heldFrom >= 280)
+            {
+                _pitchNeutral += _alignCenterPitch;
+                _yawNeutral += _alignCenterYaw;
+                _pitch = _yaw = 0;
+                Alignment = "lift";
+                _stepStarted = now;
+                _heldFrom = -1;
+            }
+            return true;
+        }
+        bool centered = neutral && Math.Abs(rawPitch) < 4 && Math.Abs(rawYaw) < 5;
+        bool lifting = Alignment == "lift";
+        int sign = Math.Sign(_pitch);
+        bool held = lifting ? now - _stepStarted >= 220 &&
+            Math.Abs(_pitch) >= 6 && sign * rawPitch >= 6 &&
+            Math.Max(Math.Abs(rawYaw), Math.Abs(_yaw)) <= Math.Max(5, Math.Abs(_pitch) * .65) : centered;
+        if (!held || (lifting && _upSign != sign))
+        {
+            _heldFrom = -1;
+            if (lifting) _upSign = sign;
+            if (!held) return true;
+        }
+        if (_heldFrom < 0) _heldFrom = now;
+        if (now - _heldFrom < 150) return true;
+        Alignment = lifting ? "return" : "complete";
+        _stepStarted = now;
+        _heldFrom = -1;
+        return true;
+    }
 
     // SensorDataWX. The protobuf sequence number can change the envelope size.
     internal static bool IsReport(ReadOnlySpan<byte> packet) =>
@@ -98,43 +183,82 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
             float lengthSquared = vector.LengthSquared();
             if (lengthSquared > 1.01f) return false;
             var attitude = Quaternion.Normalize(new Quaternion(vector, MathF.Sqrt(MathF.Max(0, 1 - lengthSquared))));
-            ReportService = service;
-            ObserveOrientation(attitude, now);
+            ObserveOrientation(attitude, service, now);
             return true;
         }
 
         // Keep the established gesture sensitivities and their legacy packet path.
         var axes = block.IsEmpty ? packet[45..] : block[22..];
-        if (!block.IsEmpty) ReportService = service;
         int y = BinaryPrimitives.ReadInt16LittleEndian(axes);
         int z = BinaryPrimitives.ReadInt16LittleEndian(axes[2..]);
+        if (!block.IsEmpty)
+        {
+            // q and -q describe the same pose. Fused reports transmit only the
+            // vector and assume nonnegative W, so a small tilt can cross that
+            // boundary and reverse all three components at once.
+            int x = BinaryPrimitives.ReadInt16LittleEndian(block[20..]);
+            var vector = new Vector3(x, y, z) / 32768f;
+            if (vector.LengthSquared() > 1.01f) return false;
+            var q = new Quaternion(vector, MathF.Sqrt(Math.Max(0, 1 - vector.LengthSquared())));
+            bool restart = ReportService != service || now - _lastSample > 400;
+            if (restart) _gestureOrientation = null;
+            if (ReportService != null && ReportService != service)
+            {
+                _stableSamples = 0;
+                _pitch = _yaw = 0;
+                _axis = null;
+                AlignPractice(false, now);
+            }
+            // Identity placeholders must not choose the signs of the first real pose.
+            bool preFusion = _gestureOrientation == Quaternion.Identity && q.W < .7f;
+            if (preFusion)
+            {
+                _stableSamples = 0;
+                _pitch = _yaw = 0;
+                _axis = null;
+                _gestureOrientation = null;
+                AlignPractice(false, now);
+            }
+            // Orient the axes once, with a physical right turn as the reference.
+            // For a small rotation about world -Z, d(Y-Z)/d(angle) = (W-X)/2.
+            // Choosing positive X instead reverses BOTH axes on a half-turn mount.
+            // Keep following the same quaternion branch until the stream restarts.
+            if (_gestureOrientation is { } previous ? Quaternion.Dot(previous, q) < 0 : q.W < q.X)
+            {
+                q = -q;
+                y = -y;
+                z = -z;
+            }
+            _gestureOrientation = q;
+            ReportService = service;
+        }
         const double scale = 90d / 32_000;
         ObserveAxes((y + z) * scale, (y - z) * scale, now);
         return true;
     }
 
-    private void ObserveOrientation(Quaternion attitude, long now)
+    private void ObserveOrientation(Quaternion attitude, byte service, long now)
     {
         long elapsed = now - _lastSample;
-        if (_spatialReady && _hasFusedVector && elapsed >= 0 && !Coherent(_latestOrientation, attitude, elapsed))
+        if (_count != 0 && elapsed < 0) return;
+        if (_spatialReady && _hasFusedVector && !Coherent(_latestOrientation, attitude, elapsed))
         {
             // A single corrupted or reset pose must not pull sound across the
-            // listener. Accept a new nonzero orientation once another frame
-            // corroborates it. A zero burst does not prove a sensor reset.
+            // listener, including the first packet after a dropout. Require
+            // two mutually coherent reports even when the old pose is stale.
+            // A zero burst does not prove a sensor reset.
             if (attitude == Quaternion.Identity) return;
-            if (elapsed <= 160)
+            var previous = _suspectOrientation;
+            if (previous is not { } sample || now - sample.At is < 8 or > SpatialCenterGapMs ||
+                !Coherent(sample.Attitude, attitude, now - sample.At))
             {
-                var previous = _suspectOrientation;
-                if (previous is not { } sample || now - sample.At is < 8 or > 160 ||
-                    !Coherent(sample.Attitude, attitude, now - sample.At))
-                {
-                    if (previous is null || now - previous.Value.At >= 8)
-                        _suspectOrientation = (attitude, now);
-                    return;
-                }
+                if (previous is null || now - previous.Value.At >= 8)
+                    _suspectOrientation = (attitude, now);
+                return;
             }
         }
         _suspectOrientation = null;
+        ReportService = service;
         _lastSample = now;
         _latestOrientation = attitude;
         _count++;
@@ -197,8 +321,20 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
 
         _attitude = attitude * Quaternion.Conjugate(_neutral);
         Quaternion relative = _centerInverse * _attitude;
-        Vector3 facing = Vector3.Transform(_forward, relative);
-        Vector3 earRight = Vector3.Transform(_right, relative);
+        // Smooth along the shortest physical arc, before choosing Euler angles.
+        // The chord between nearby unit quaternions is half the rotation in
+        // radians. Suppress sub-degree jitter at rest, and reduce lag as the
+        // listener turns. q and -q encode the same orientation at the rear seam.
+        if (Quaternion.Dot(_filtered, relative) < 0) relative = -relative;
+        const double degreesPerChord = 360 / Math.PI;
+        double errorSquared = (_filtered - relative).LengthSquared() * (degreesPerChord * degreesPerChord);
+        // Hold sub-degree sensor noise near the 36 ms rest filter. For a
+        // deliberate turn, approach a 4 ms response without extrapolating.
+        double timeConstant = 4 + 32 / (1 + errorSquared * errorSquared);
+        float alpha = (float)(1 - Math.Exp(-Math.Clamp(elapsed, 1L, 100L) / timeConstant));
+        _filtered = Quaternion.Normalize(Quaternion.Slerp(_filtered, relative, alpha));
+        Vector3 facing = Vector3.Transform(_forward, _filtered);
+        Vector3 earRight = Vector3.Transform(_right, _filtered);
         double horizontal = Math.Sqrt(facing.X * facing.X + facing.Y * facing.Y);
         // Directly overhead the azimuth is undefined. Hold the previous one there.
         double yaw = horizontal < .035 ? _yaw :
@@ -220,10 +356,9 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
         double altBank = Math.IEEERemainder(bank + 180, 360);
         if (altTurn * altTurn + altTilt * altTilt + altBank * altBank < turn * turn + tilt * tilt + bank * bank)
             (turn, tilt, bank) = (altTurn, altTilt, altBank);
-        double alpha = 1 - Math.Exp(-Math.Clamp(elapsed, 1L, 100L) / 24d);
-        _yaw += alpha * turn;
-        _pitch += alpha * tilt;
-        _roll += alpha * bank;
+        _yaw += turn;
+        _pitch += tilt;
+        _roll += bank;
     }
 
     private static bool Coherent(Quaternion from, Quaternion to, long intervalMs)
@@ -236,6 +371,7 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
     {
         if (!spatial || !Calibrated) return;
         _centerInverse = Quaternion.Conjugate(_attitude);
+        _filtered = Quaternion.Identity;
         _yaw = _pitch = _roll = 0;
     }
 
@@ -251,6 +387,7 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
 
     internal void ResetGesture()
     {
+        AlignPractice(false, 0);
         _lastGesture = _axis = null;
         _gestures = 0;
         _cooldown = 0;
@@ -262,6 +399,7 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
         _count++;
         if (now - _lastSample > 400)
         {
+            if (Alignment is "center" or "lift" or "return" or "complete") Alignment = "retry";
             _stableSamples = 0;
             _axis = null;
             _pitch = _yaw = 0;
@@ -281,11 +419,16 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
             return;
         }
 
-        _pitch = .5 * _pitch + .5 * (pitch - _pitchNeutral);
-        _yaw = .5 * _yaw + .5 * (yaw - _yawNeutral);
+        double pitchOffset = pitch - _pitchNeutral;
+        double yawOffset = yaw - _yawNeutral;
+        _pitch = .5 * _pitch + .5 * pitchOffset;
+        _yaw = .5 * _yaw + .5 * yawOffset;
         double vertical = Math.Abs(_pitch);
         double horizontal = Math.Abs(_yaw);
+        double nodThreshold = 7 * _gestureScale;
+        double shakeThreshold = 9 * _gestureScale;
         bool neutral = vertical < 3.5 && horizontal < 4;
+        if (AlignSample(now, pitchOffset, yawOffset, neutral)) return;
         if (_awaitNeutral)
         {
             _awaitNeutral = !neutral;
@@ -294,8 +437,10 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
         if (_axis is null)
         {
             if (now < _cooldown) return;
-            if (vertical >= 7 * _gestureScale && vertical >= horizontal * 1.65) _axis = "nod";
-            else if (horizontal >= 9 * _gestureScale && horizontal >= vertical * 1.65) _axis = "shake";
+            if (vertical >= nodThreshold && pitchOffset * Math.Sign(_pitch) >= nodThreshold && vertical >= horizontal * 1.65)
+                _axis = "nod";
+            else if (horizontal >= shakeThreshold && yawOffset * Math.Sign(_yaw) >= shakeThreshold && horizontal >= vertical * 1.65)
+                _axis = "shake";
             else
             {
                 if (neutral)
@@ -308,22 +453,38 @@ internal sealed class HeadMotion(bool spatial = false, bool invertPracticePitch 
             _started = now;
             _crossAxis = false;
             _direction = Math.Sign(_axis == "nod" ? _pitch : _yaw);
-            _reversed = false;
+            _departureConfirmed = false;
+            _reverseStarted = null;
+            _reverseConfirmed = false;
             return;
         }
-        _crossAxis |= _axis == "nod" ? horizontal > 8 : vertical > 8;
-        if (_axis == "shake" && _yaw * _direction < -6 * _gestureScale) _reversed = true;
+        bool nod = _axis == "nod";
         long elapsed = now - _started;
-        bool returned = neutral && (_axis == "nod" || _reversed);
+        _crossAxis |= nod ? horizontal > 8 : vertical > 8;
+        // A single report can stay above the gesture threshold while the filter decays.
+        double departure = (nod ? pitchOffset : yawOffset) * _direction;
+        _departureConfirmed |= elapsed >= GestureSampleGapMs && departure >= (nod ? nodThreshold : shakeThreshold);
+        if (!nod && !_reverseConfirmed)
+        {
+            double reverseThreshold = -6 * _gestureScale;
+            if (departure < reverseThreshold)
+            {
+                _reverseStarted ??= now;
+                _reverseConfirmed = now - _reverseStarted.Value >= GestureSampleGapMs && _yaw * _direction < reverseThreshold;
+            }
+            else _reverseStarted = null;
+        }
+        bool returned = neutral && (nod || _reverseConfirmed);
         if (returned || elapsed > 1150)
         {
-            if (returned && elapsed is >= 95 and <= 1150 && !_crossAxis)
+            if (returned && elapsed is >= 95 and <= 1150 && _departureConfirmed && !_crossAxis)
             {
                 _lastGesture = _axis;
                 _gestures++;
             }
             _axis = null;
             _cooldown = now + 450;
+            _awaitNeutral = !neutral;
         }
     }
 }
