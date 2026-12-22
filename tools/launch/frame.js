@@ -1,0 +1,78 @@
+// Runs in an opaque, sandboxed frame, before the production UI enters.
+(() => {
+  const reply = payload => window.parent.postMessage({ parityTour: true, ...payload }, '*');
+  const routes = ['home', 'audioMotion', 'micSetup', 'controls', 'pulse', 'windows'];
+  const onlyPC = () => reply({ pcOnly: true });
+  const desktopActions = /^(?:open(?!CompactWindow|FullWindow)|launch|install|export|import|pick|browse|copy|restart|showPopup|pairNew|activate|resetAdapter)/;
+  const pcCommands = new Set([
+    'checkForUpdates','checkUpdate','updateNow','setReleasePreviews','setStartup','restoreWindowSize','retryBluetooth',
+    'startListenMonitor','recordMicCheck','playMicCheck','setMicSamplePlayback','testSpatialSpeakers','usePairOutput'
+  ]);
+  window.previewHandles = command => {
+    if (desktopActions.test(command.type) || pcCommands.has(command.type)) {
+      onlyPC();
+      return true;
+    }
+    return false;
+  };
+  window.addEventListener('message',e=>{
+    const d=e.data;
+    if(e.source!==window.parent || !d) return;
+    const navigate=d.parityTour && routes.includes(d.go);
+    if(!navigate && !(d.pairsidePreview && d.presentation)) return;
+    for(const dialog of document.querySelectorAll('dialog[open]')) dialog.close();
+    if(!navigate) return;
+    requestAnimationFrame(()=>{
+      document.querySelector('[data-destination="'+d.go+'"]')?.click();
+      // The app restores each section's previous scroll position on its render frame.
+      requestAnimationFrame(()=>document.querySelector('.wp-body')?.scrollTo({top:0,behavior:'instant'}));
+    });
+  });
+  // Some actions change local UI state before posting to Windows. Intercept
+  // their clicks first so the demo never looks like it is recording or listening.
+  const pcControls=[
+    'a','input[type="file"]','.wp-spatial button','.wp-local-spatial > summary',
+    '.wp-mic-check__actions button[aria-describedby~="micSamplePrivacy"]','.wp-mic-replay',
+    '.wp-practice-start','input[aria-labelledby="gesture-shortcuts"]',
+    'input[aria-labelledby="startupTitle"]','.wp-about__identity button',
+    'input[aria-labelledby="room-remember-sound"]','input[aria-labelledby="room-follow-playback"]'
+  ].join(',');
+  document.addEventListener('click',e=>{
+    if(e.target.closest(pcControls)){
+      e.preventDefault();e.stopImmediatePropagation();onlyPC();
+    }
+  },true);
+  // The preview host starts on its preview channel and never changes channels.
+  document.addEventListener('change',e=>{
+    if(e.target.matches('.wp-about__updates select')) e.target.value='preview';
+  },true);
+  async function settleOverview(){
+    // The outer page fades the entire panel in together. Edge throttles paint
+    // callbacks and animation promises while the sandbox is still transparent.
+    // Decode only the four visible images. Never await hidden animation frames.
+    const art=document.querySelectorAll('img.wp-battery__art[src],.wp-now-playing__art img[src]');
+    await Promise.allSettled(Array.from(art,img=>img.decode()));
+    for (const animation of document.getAnimations()) {
+      if (animation.animationName==='wp-home-settle'||animation.animationName==='wp-cover-in') animation.finish();
+    }
+  }
+  document.addEventListener('DOMContentLoaded',()=>{
+    const check = async () => {
+      const body=document.querySelector('.wp-body[data-page="home"]');
+      if (!body || !document.querySelector('[data-destination="home"]')) return;
+      observer.disconnect();
+      // Allow touch and wheel scrolling to continue on the landing page at the edges.
+      body.style.overscrollBehavior='auto';
+      // A slow or missing image should not make the rest of the UI inaccessible.
+      await Promise.race([settleOverview(),new Promise(resolve=>setTimeout(resolve,2500))]);
+      reply({ ready: true });
+      const update = () => {
+        const active=document.querySelector('[data-destination][aria-current="page"]');
+        if (active) reply({active:active.dataset.destination});
+      };
+      new MutationObserver(update).observe(document.body,{attributes:true,subtree:true,attributeFilter:['aria-current']});
+    };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body,{childList:true,subtree:true});check();
+  });
+})();

@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Parity · campaign artwork</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#fafbff;background:#0a0b0d;font:500 30px/1.3 "Segoe UI Variable Text","Segoe UI",system-ui,sans-serif}
+#art{width:100vw;height:100vh;position:relative;overflow:hidden}
+h1,h2,p{margin:0}
+h1,h2,.brand{font-family:"Segoe UI Variable Display","Segoe UI",system-ui,sans-serif}
+h1{font-weight:620;letter-spacing:-.038em;line-height:1.04;margin-left:-.045em}
+p{letter-spacing:-.018em;color:#c5cad5;font-weight:420}
+.brand{display:flex;align-items:center;font-weight:650;letter-spacing:-.04em;gap:.28em;color:#fff;line-height:1}
+.brand img{width:1.2em;height:1.2em;display:block;border-radius:50%}
+.panel{position:absolute;background:#325bf6;overflow:hidden;isolation:isolate}
+.panel>svg{position:absolute;inset:0;width:100%;height:100%;color:#234de0;z-index:-1}
+.panel>.shown{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%);display:block;border-radius:20px;box-shadow:0 18px 45px -20px #0307338c,0 3px 9px #03073326}
+#art.share .panel{width:45.5%;height:100%;top:0;right:0}
+#art.share .panel .shown{height:85%;border-radius:15px}
+#art.share .brand{font-size:3.6vw;position:absolute;top:10%;left:5.25%}
+#art.share .copy{position:absolute;left:5.6%;top:32%}
+#art.share h1{font-size:7.3vw;line-height:1.02}
+#art.share .copy p{font-size:2.14vw;margin-top:4.9vh}
+#art.share .foot{font-size:1.7vw;color:#bfc2d1;position:absolute;bottom:9%;left:5.6%;font-weight:540;letter-spacing:.005em}
+#art.share.box .panel .shown{width:91%;height:auto}
+#art.share.box .copy h1{font-size:6.6vw}
+#art.share .copy p{max-width:47vw}
+#art.share .foot{max-width:47vw}
+@media(width:1270px) and (height:760px){#art.share h1{font-size:6.25vw}#art.share .copy{top:34%}#art.share .foot{font-size:1.58vw}}
+#art .mini{position:absolute;right:6.4%;top:6%;font-size:28px;letter-spacing:.035em;color:#bfc4ce;font-variant-numeric:tabular-nums}
+#art.slide .brand{position:absolute;left:6.25%;top:5%;font-size:42px}
+#art.slide h1{font-size:84px}
+#art.slide .copy{position:absolute;top:13.5%;left:6.55%;max-width:89%}
+#art.slide .copy p{font-size:36px;letter-spacing:-.018em;margin-top:23px;max-width:930px;line-height:1.25}
+#art.slide .panel{bottom:0;left:0;width:100%;height:65%}
+#art.slide .panel .shown{height:92%;width:auto}
+#art.slide.eq .panel>.shown{width:84%;height:auto;border-radius:30px}
+#art.slide.mic .panel>.shown{width:87%;height:auto;border-radius:28px}
+#art.slide.end .panel{height:49%;bottom:51%;background:#325bf6}
+#art.slide.end .panel .shown{height:88%;top:53%;box-shadow:none;border-radius:0}
+#art.slide.end .copy{top:59%}
+#art.slide.end .copy p{font-size:40px;max-width:930px}
+#art.slide.end .brand{z-index:3}
+#art.slide.end .foot{position:absolute;top:81%;font-weight:600;color:#a6bfff;font-size:50px;left:6.5%;white-space:nowrap}
+#art.slide.end .mini{z-index:3;color:white}
+#art.slide.end .brand img{background:#0a0b0d}
+#art .foot{font-weight:500}
+</style>
+</head><body>
+<main id="art">
+<div class="brand"><img id="logo" alt="">Parity</div>
+<div class="panel">
+<svg viewBox="0 0 740 740" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="91" transform="rotate(-38 370 370)"><ellipse cx="158" cy="370" rx="251" ry="224"/><ellipse cx="582" cy="370" rx="251" ry="224"/></g></svg>
+<img alt="" class="shown">
+</div>
+<div class="copy"><h1></h1><p></p></div><div class="mini"></div><div class="foot"></div>
+</main>
+<script>
+window.paint = async data => {
+ const $=selector=>document.querySelector(selector), set=(s,v)=>$(s).textContent=v;
+ $('#art').className=data.layout;
+ $('#logo').src=data.logo;
+ $('.shown').src=data.shot;
+ $('h1').innerHTML=data.head;
+ set('.copy p',data.desc);set('.foot',data.foot||'');set('.mini',data.no||'');
+ await document.fonts.ready;
+ await Promise.all(Array.from(document.images,i=>i.decode()));
+ const box=s=>$(s).getBoundingClientRect(),panel=box('.panel'),copy=box('.copy'),shot=box('.shown');
+ if(shot.top<panel.top-1 || shot.bottom>panel.bottom+1 || shot.width>panel.width)throw Error('Visual is clipped '+data.layout);
+ if(data.layout.startsWith('share') && copy.right>panel.left-10)throw Error('Headline overruns art on '+data.head);
+ if(data.layout.startsWith('slide')&&!data.layout.endsWith('end')&&copy.bottom>panel.top-18)throw Error('Text too close to art on '+data.layout+' at '+copy.bottom);
+ if(data.layout.endsWith('end')){
+   const link=box('.foot');
+   if(link.top<copy.bottom+24||link.right>innerWidth-60||link.bottom>innerHeight-60)throw Error('Check preview URL spacing');
+ }
+ return [shot.width,shot.height];
+};
+</script></body></html>

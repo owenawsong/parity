@@ -1,0 +1,127 @@
+<!doctype html><meta charset="utf-8"><title>Parity · 20-second launch film</title><canvas></canvas>
+<script>
+const canvas=document.querySelector('canvas');
+const c=canvas.getContext('2d',{alpha:false});
+const shots={};
+const cream='#f7f8fc',muted='#c4c8d2',blue='#325bf6',dark='#0a0b0d';
+const clock=[0,75,150,263,375,488,600];
+const scenes=[
+ [['Your AirPods.', 'On Windows.'],['Meet Parity.']],
+ [['Which bud', 'will last longer?'],['Check both earbuds and the case.']],
+ [['Let more of', 'the room in.'],['Tune Adaptive Audio', 'from the Windows tray.']],
+ [['A little more', 'bass?'],['Tune three bands on', 'supported AirPods.']],
+ [['Laptop mic.', 'AirPods audio.'],['Set your call mic in Windows.', 'Keep music on your AirPods.']],
+ [['Try Parity in', 'your browser.'],['No install or AirPods needed.','owenawsong.github.io/parity/']]
+];
+let w,h,tall;
+window.prepare=(v)=>{
+  tall=v;w=canvas.width=tall?1080:1920;h=canvas.height=tall?1920:1080;
+  c.imageSmoothingEnabled=true;c.imageSmoothingQuality='high';c.textBaseline='top';
+};
+window.addShot=async ([id,src])=>{const img=new Image();img.src=src;await img.decode();shots[id]=img;};
+const pin=x=>Math.min(1,Math.max(0,x));
+const ease=x=>1-Math.pow(1-pin(x),4);
+const smooth=x=>{let y=pin(x);return y*y*(3-2*y)};
+function text(s,x,y,size,weight,color,maxWidth,spacing=-.024){
+  c.fillStyle=color;c.textAlign='left';
+  for(;;){
+    c.letterSpacing=(spacing*size)+'px';
+    c.font=weight+' '+size+'px "Segoe UI Variable Display","Segoe UI",sans-serif';
+    if(c.measureText(s).width<=maxWidth||size<18)break;
+    size-=.5;
+  }
+  c.fillText(s,x,y);
+}
+function rect(x,y,W,H,r,color){
+  c.beginPath();c.roundRect(x,y,W,H,r);c.fillStyle=color;c.fill();
+}
+function picture(img,x,y,width,rad=0,pad=0){
+  const height=img.height*width/img.width;
+  c.save();c.translate(x,y);
+  if(rad){
+    c.shadowColor='#03114d55';c.shadowBlur=52;c.shadowOffsetY=18;
+    rect(-width/2-pad,-height/2-pad,width+2*pad,height+2*pad,rad,dark);
+    c.shadowColor='transparent';
+    c.clip();
+  }
+  c.drawImage(img,-width/2,-height/2,width,height);
+  c.restore();
+}
+function drawFrame(frame){
+  const n=clock.findLastIndex(v=>v<=frame),t=frame-clock[n],until=clock[n+1]-frame;
+  const pan=ease(t/15), fadeOut=n===5?1:smooth(until/8);
+  const enter=n===0?1:pan;
+  const panel=tall?638:974;
+  rect(0,0,w,h,0,dark);
+  c.save();
+  const x=tall?0:panel,y=tall?panel:0,W=w-x,H=h-y;
+  rect(x,y,W,H,0,blue);c.clip();
+  c.translate(x+W/2,y+H/2);c.rotate((-.695+.09*Math.sin(frame/185)));
+  c.lineWidth=135;c.strokeStyle='#234de0';
+  for(let a of [-1,1]){c.beginPath();c.ellipse(310*a,0,370,323,0,0,Math.PI*2);c.stroke();}
+  c.restore();
+  const margin=tall?75:95;
+  const brandY=tall?122:108;
+  picture(shots.mark,margin+27,brandY+30,tall?64:66,23);
+  text('Parity',margin+77,brandY-1,51,610,cream,235,-.041);
+  if(!tall){
+    text(n===5?'Windows 11   ·   Free and open source':'Interactive preview   /   Sample data',margin,h-128,30,480,muted,815,-.015);
+  } else if(n===5){
+    text('Windows 11   ·   Free and open source',margin,1378,38,530,cream,905,-.01);
+  } else {
+    text('Preview   /   Sample data',margin,1580,33,510,'#f0f4ff',850,-.01);
+  }
+  c.save();
+  c.globalAlpha=enter*fadeOut;
+  c.translate(0,(1-enter)*22-(1-fadeOut)*10);
+  let [title,body]=scenes[n];
+  const sy=tall?235:307;
+  const ts=tall?102:113;
+  const textWidth=tall?899:806;
+  title.forEach((s,i)=>text(s,margin-4,sy+i*ts*1.04,ts,622,cream,textWidth,-.045));
+  body.forEach((s,i)=>{
+    const link=n===5&&i===1;
+    const lineY=sy+ts*2.38+i*(tall?53:58)+(link?(tall?8:22):0);
+    text(s,margin,lineY,link?56:(tall?42:44),link?610:450,link?'#a6bfff':muted,textWidth,link?0:-.016);
+  });
+  c.restore();
+  c.save();
+  c.globalAlpha=enter*fadeOut;
+  let centerX=tall?516:(panel+(w-panel)/2), centerY=tall?(n===5?1000:1109):h/2;
+  c.translate(0,(1-enter)*35-(1-fadeOut)*22);
+  if(n===0||n===5){
+    const id=n===0?95+t:104+Math.round(45*ease(t/93));
+    picture(shots['case'+id],centerX,centerY,n===5?(tall?1040:1160):(tall?1190:1170));
+  }else if(n===1){
+    picture(shots.batteries,centerX,centerY,tall?800:735,40,tall?45:40);
+  }else if(n===2){
+    let idx=Math.min(55,Math.max(0,t-21));
+    picture(shots['slide'+idx],centerX,centerY,tall?610:648,23);
+  }else if(n===3){
+    let idx=Math.min(49,Math.max(0,t-24));
+    picture(shots['eq'+idx],centerX,centerY,tall?873:852,31);
+  }else if(n===4){
+    const cardWidth=tall?870:844;
+    const image=t<=55?shots.choice:shots.set;
+    const s=t<56?1-smooth((t-49)/7):ease((t-55)/10);
+    c.globalAlpha*=s;
+    picture(image,centerX,centerY+(t<56?-10:22)*(1-s),cardWidth,29);
+    if(t>=29&&t<=49){
+      const a=(t-29)/20;
+      c.globalAlpha*=Math.sin(a*Math.PI);
+      c.beginPath();c.arc(centerX+.402*cardWidth,centerY+.11*cardWidth,12+26*a,0,Math.PI*2);c.lineWidth=4;c.strokeStyle='#a3caff';c.stroke();
+    }
+  }
+  c.restore();
+  // Each progress line begins on a cut. Keep it outside common social button overlays.
+  const l=tall?76:96,wide=tall?872:782;
+  for(let i=0;i<6;i++){
+    const a=(wide-5*10)/6;
+    const dx=l+i*(a+10),dy=tall?56:h-64;
+    rect(dx,dy,a,4,2,'#30333c');
+    const length=pin((frame-clock[i]+1)/(clock[i+1]-clock[i]))*a;
+    if(length>=1)rect(dx,dy,length,4,2,'#95b6ff');
+  }
+  return canvas.toDataURL('image/jpeg',.975).split(',')[1];
+}
+</script>
