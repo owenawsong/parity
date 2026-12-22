@@ -84,6 +84,19 @@ def interaction_checks(page, frame, out, mode):
     page.keyboard.press('Tab')
     expect(frame.locator('.wp-title-search')).to_be_focused()
     record = frame.locator('.wp-mic-check__actions button[aria-describedby~="micSamplePrivacy"]')
+    # The feature button scrolls the *outer* document back to the iframe.
+    # Finish that movement before mapping a pointer click into the child.
+    page.locator('#experience').evaluate("""async el=>{
+        let top=el.getBoundingClientRect().top, stable=0;
+        const end=performance.now()+3000;
+        while (stable<6 && performance.now()<end) {
+            await new Promise(r=>requestAnimationFrame(r));
+            const y=el.getBoundingClientRect().top;
+            stable = y===top ? stable+1 : 0;
+            top=y;
+        }
+        if (stable<6)throw Error('Outer page did not finish scrolling');
+    }""")
     for action in (record.click, lambda: record.press('Enter'), lambda: record.press('Space')):
         pc_only(action)
         assert 'Record sample' in record.inner_text().replace('\xad', ''), 'Preview entered recording mode'
@@ -223,8 +236,13 @@ def run(browser,root,out,offline,digest,sidecar,origin):
         expect(frame.locator('#micCallName')).to_have_text('AirPods Pro')
         page.locator('[data-tab="home"]').click()
         expect(frame.locator('[data-destination=home]')).to_have_attribute('aria-current','page')
-        # The CTA names a percentage. Keep that exact target visible while
-        # the outer page settles after following the call microphone link.
+        # The feature link must open the slower bud's actual alert UI.
+        page.locator('[data-battery=right]').press('Enter')
+        expect(frame.locator('.wp-charge-number')).to_have_text('64%')
+        expect(frame.locator('#history-both')).to_be_visible()
+        page.locator('[data-tab="home"]').press('Enter')
+        expect(frame.locator('.wp-body')).to_have_attribute('data-page','home')
+        # Verify the two manual battery buttons as well.
         page.locator('#experience').evaluate("e=>e.scrollIntoView({behavior:'instant',block:'center'})")
         percent=frame.locator('button.wp-battery[data-part=right]:visible .wp-battery__pct')
         expect(percent).to_have_text('64%')
@@ -254,21 +272,26 @@ def run(browser,root,out,offline,digest,sidecar,origin):
         expect(frame.locator('.wp-pulse-history-row')).to_have_count(5)
         page.locator('[data-tab="home"]').click()
         page.locator('#models').scroll_into_view_if_needed()
-        expect(page.locator('#spin')).to_have_js_property('paused',False)
+        expect(page.locator('#spin')).to_have_js_property('paused',False,timeout=12000)
         page.locator('#spin').evaluate("""v=>new Promise((done,fail)=>{
             const timer=setTimeout(()=>fail(Error('No motion after starting')),4000);
             v.requestVideoFrameCallback(()=>{clearTimeout(timer);done()});
         })""")
         page.locator('#motion').click()
         assert page.locator('#spin').evaluate('v=>v.paused')
-        options=page.locator('#pair option').evaluate_all('opts=>opts.map(o=>o.value)')
+        options=page.locator('#model-list [role=option]').evaluate_all('opts=>opts.map(o=>o.dataset.model)')
         assert len(options)==11
         for name in options[1:]:
-            page.select_option('#pair', name)
+            page.locator('#pair').click()
+            page.locator(f'[role="option"][data-model="{name}"]').click()
             page.locator('#still').evaluate('img=>img.decode()')
             assert page.locator('#still').evaluate('img=>img.naturalWidth>0'), name
             expect(page.locator('#proof')).to_contain_text('simulated')
-        page.select_option('#pair','pro3')
+            expect(page.locator('#spin')).to_have_js_property('paused', True)
+        page.locator('#pair').click()
+        page.locator('#model-search').fill('A3063')
+        page.locator('#model-search').press('Enter')
+        expect(page.locator('#product-name')).to_have_text('AirPods Pro 3')
         page.locator('#adapter > summary').click()
         for code,expected in [(r'USB\VID_0bda&PID_0852&MI_02','Choose Desktop'),('13D3:3563','Choose Desktop'),
                  ('2357:0604 rev 0200','Choose Desktop'),(r'USB\VID_0489&PID_E0CD&REV_0100&MI_01','Choose Desktop'),
@@ -278,6 +301,10 @@ def run(browser,root,out,offline,digest,sidecar,origin):
             page.fill('#usb',code);page.press('#usb','Enter')
             expect(page.locator('#verdict')).to_contain_text(expected)
         assert not sent
+        page.locator('#adapter > summary').click()
+        page.locator('#adapter-link').press('Enter')
+        expect(page.locator('#adapter > summary')).to_be_focused()
+        expect(page.locator('#usb')).to_be_visible()
         for width in (320,360,375,390,430,600,768,900,915,1024,1120,1280,1536,1920):
             page.set_viewport_size({'width':width,'height':844})
             page.wait_for_timeout(100)

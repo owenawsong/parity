@@ -1,5 +1,16 @@
 // Runs in an opaque, sandboxed frame, before the production UI enters.
 (() => {
+  // The standalone file passes just the selected model's clips. Each
+  // document owns its URLs, which the browser releases on frame reset.
+  if (window.__motion) {
+    for (const [name, encoded] of Object.entries(window.__motion)) {
+      const bytes = atob(encoded);
+      const data = new Uint8Array(bytes.length);
+      for(let n=0;n<bytes.length;n++) data[n]=bytes.charCodeAt(n);
+      ART[name]=URL.createObjectURL(new Blob([data],{type:'video/webm'}));
+    }
+    delete window.__motion;
+  }
   const reply = payload => window.parent.postMessage({ parityTour: true, ...payload }, '*');
   const routes = ['home', 'audioMotion', 'micSetup', 'controls', 'pulse', 'windows'];
   const onlyPC = () => reply({ pcOnly: true });
@@ -25,7 +36,12 @@
     requestAnimationFrame(()=>{
       document.querySelector('[data-destination="'+d.go+'"]')?.click();
       // The app restores each section's previous scroll position on its render frame.
-      requestAnimationFrame(()=>document.querySelector('.wp-body')?.scrollTo({top:0,behavior:'instant'}));
+      requestAnimationFrame(()=>{
+        document.querySelector('.wp-body')?.scrollTo({top:0,behavior:'instant'});
+        if(d.go==='home' && d.battery===true){
+          document.querySelector('button.wp-battery[data-part="right"]')?.click();
+        }
+      });
     });
   });
   // Some actions change local UI state before posting to Windows. Intercept

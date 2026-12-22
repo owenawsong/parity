@@ -7,7 +7,9 @@ NAME='Parity-0.33.1'
 SHA='97cb3c327a85ff5b4ebd8429921b4042ec2721255d15c477c4f8d2f4110dc9c5'
 SRC='ebdd470435d5fb79d3e36d5985a3475a0974bb0d27df429b90c6b173379c42a2'
 SIDECAR='1f642ead8533947abb1985b4f164fc4057bacd87a0fefe26c8d089d56abb3a25'
-TOUR='build.mjs capture.py film.html film.py frame.js index.html interactions.js package_site.py press.html press.py README.md score.py site.css site.js verify.py'.split()
+TOUR=('build.mjs capture.py film.html film.py frame.js index.html interactions.js package_site.py '
+      'press.html press.py README.md score.py site.css site.js verify.py gallery.js models.js '
+      'check_models.py encode_fallback.py check_gallery.py').split()
 EXTRAS=['README.md','docs/help.md','docs/beta.md','docs/release-0.33.md','docs/media/overview-033.png','docs/media/tray-033.png']+['tools/launch/'+name for name in TOUR]
 def digest(file):
     with file.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -72,6 +74,12 @@ def finalize(directory,dest):
     check_page(hosted);check_page((dest/'index.html').read_text(encoding='utf8'))
     art=set(re.findall(r'"\./art/([A-Za-z0-9_.-]+)"',hosted))
     need(len(art)>10,'Artwork index missing')
+    media=json.loads(re.search(r'<script id="payload" type="application/json">(.*?)</script>',hosted,re.S)[1])['media']
+    need(len(media)==19*5,'Incomplete device motion library')
+    assets={p[:-len('-poster.webp')] for p in media if p.endswith('-poster.webp')}
+    need(len(assets)==19 and all({p+'-'+phase+'.'+ext for phase in ('intro','loop') for ext in ('webm','mp4')}<=set(media)
+         for p in assets),'Each of the 19 devices and finishes needs an opening and a turn in both formats')
+    need(all(v=='./art/'+k for k,v in media.items()),'Gallery assets must use local paths')
     permitted={'social.png','ui.js','index.html','LICENSE','THIRD-PARTY-NOTICES.txt','.nojekyll','source/'+NAME+'-demo-source.zip'}|{'art/'+n for n in art}
     actual={p.relative_to(web).as_posix() for p in web.rglob('*') if p.is_file()}
     need(actual==permitted,'Unexpected or missing site file: '+str(sorted(actual^permitted)[:4]))
