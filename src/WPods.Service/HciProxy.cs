@@ -757,24 +757,27 @@ internal sealed partial class HciProxy
                     });
                     return true;
                 }
-                if (wasStreaming && !link.CallAudio)
+                // Cleanup STOPs also wait for controller buffers. Never deliver one
+                // to another connection that happens to reuse the same handle.
+                bool retryEligible = wasStreaming && !link.CallAudio;
+                SendL2capLocked(link, ch.RemoteCid, packet, () =>
                 {
-                    // Start the acknowledgement window when STOP reaches the radio worker,
-                    // excluding any time the ACL queue spent waiting for controller buffers.
-                    SendL2capLocked(link, ch.RemoteCid, packet, () =>
-                    {
-                        if (_links.GetValueOrDefault(link.Handle) != link || (link.Aap != null && link.Aap != ch)) return false;
-                        if (link.MicGeneration == generation && link.Aap == ch && !link.CallAudio)
-                            _ = RetryMicStopAsync(ch, generation);
-                        return true;
-                    });
+                    if (!CanSendMicStop(ch)) return false;
+                    // Start the acknowledgement window only when STOP reaches the radio worker.
+                    if (retryEligible && link.MicGeneration == generation && link.Aap == ch && !link.CallAudio)
+                        _ = RetryMicStopAsync(ch, generation);
                     return true;
-                }
+                });
+                return true;
             }
             SendL2capLocked(link, ch.RemoteCid, packet);
             return true;
         }
     }
+
+    // A final STOP may precede our queued channel disconnect, even after local close.
+    private bool CanSendMicStop(AapChannel ch) =>
+        _links.GetValueOrDefault(ch.Link.Handle) == ch.Link && (ch.Link.Aap == null || ch.Link.Aap == ch);
 
     // The app's AAP 0x58 mic START (true) or STOP (false), else null.
     private static bool? MicCommand(ReadOnlySpan<byte> p) =>
@@ -866,7 +869,7 @@ internal sealed partial class HciProxy
             return;
         }
         Log.Info("aap", $"{link.Address:X12}: mic STOP before call audio setup{(link.MicReported ? " (the AirPods report the mic on)" : "")}");
-        SendL2capLocked(link, ch.RemoteCid, StopMicrophone);
+        SendL2capLocked(link, ch.RemoteCid, StopMicrophone, () => CanSendMicStop(ch));
         link.MicStreaming = false;
         link.MicChangedAt = now;
         link.MicStopSentAt = now;

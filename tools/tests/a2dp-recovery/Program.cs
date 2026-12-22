@@ -116,6 +116,22 @@ Check(proxy.ReadStereoRecovery(address).Stage == StereoStage.Media && proxy.Read
 Check(opened.Channel.Link.Avdtp.Snapshot(Environment.TickCount64 + StereoRecovery.LifetimeMs + 1) == default, "Stale restart retained");
 Silent("Media observation queued a command");
 
+// A START reply can cross a new capture. Preserve confirmed playback for its
+// next stop, but don't credit media during capture to the previous recording.
+MicCycle();
+Answer(Own(suspend), accepted: true);
+resume = Own(start);
+Mic(true);
+Answer(resume, accepted: true);
+Out(mediaRemote, [1]);
+Check(proxy.ReadStereoRecovery(address).Stage == StereoStage.Interrupted, "Late START credited media during capture");
+Mic(false);
+Answer(Own(suspend), accepted: true);
+resume = Own(start);
+Answer(resume, accepted: true);
+Out(mediaRemote, [1]);
+Check(proxy.ReadStereoRecovery(address).Stage == StereoStage.Media, "Next recording lost its own media check");
+
 // Windows is already using 15 labels. We could send SUSPEND but have no distinct
 // transaction for START. Leave playback alone and recover once the congestion clears.
 for (int i = 0; i < 15; i++) Out(signalRemote, [(byte)(i << 4), 1]);
@@ -421,11 +437,18 @@ Silent("Media reconnect inherited playback");
 StartMusic();
 MicCycle();
 var pending = Dequeue(signalRemote);
+DispatchMic(false); // Cleanup is still valid on the original link.
+var cleanupStop = AppMic(false);
+Mic(true, handle + 1, otherAap);
+Check(proxy.OnCommand([0x28, 4, 2, (byte)(handle + 1), 0]), "Second pair did not hold call setup");
+var callStop = Dequeue(0x6f);
 proxy.FeedEvents([5, 4, 0, (byte)handle, 0, 0x13], true);
 Connect(handle, 3); // Radio reused the old handle for a new address.
+Obsolete(cleanupStop, "Deferred cleanup STOP survived handle reuse");
 Check(!proxy.TryReserveOwn(pending, out obsolete) && obsolete, "Deferred command survived handle reuse");
 Check(!proxy.AclUp(address) && proxy.AclUp(address + 2), "Reused handle kept old address connected");
 proxy.OnCommand([3, 0x0c, 0]);
+Obsolete(callStop, "Deferred call STOP survived controller reset");
 Check(!proxy.AclUp(address + 1) && links.Contains((address + 1, false)) && links.Contains((address + 2, false)), "Classic reset notifications");
 Console.WriteLine("Post-mic A2DP passed for confirmed playback, bounded STOP retry, rapid mic reopens, capture supersession, call handoff and isolation, lost/late replies, queue deadlines, signaling fragments, pauses, two pairs and handle reuse.");
 

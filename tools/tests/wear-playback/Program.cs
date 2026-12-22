@@ -380,6 +380,32 @@ Check(player.Plays == priorPlays + 1 && player.Pauses == beforeManual + 2,
     "A later wear cycle was suppressed by an old manual action.");
 Console.WriteLine("Passed manual pause after queued removal and a fresh wear cycle.");
 
+// A Paused notification from the original Pause can predate a transient
+// Changing state. Only the current state can confirm that the player settled.
+foreach (string action in new[] { "settle", "manual", "different track", "reconnect" })
+{
+    player.Set(Playing);
+    await Wear(1);
+    Check(player.PlaybackStatus == Paused && Notice() is not null, "Missing initial Pause.");
+    player.Set(Changing);
+    int plays = player.Plays;
+    var returning = Wear(2);
+    await Task.Delay(100);
+    switch (action)
+    {
+        case "manual": worker.Media.ManualAction(); break;
+        case "different track": player.ChangeSong("Next"); break;
+        case "reconnect": connection.Detach(); connection.Attach(device); device.Report(2); break;
+    }
+    player.Set(Paused);
+    await returning;
+    await worker.IdleAsync();
+    Check(player.Plays == plays + (action == "settle" ? 1 : 0) && !worker.Media.HasPendingPause,
+        $"Stale Pause notification caused incorrect resume after {action}.");
+    player.ChangeSong("Song");
+}
+Console.WriteLine("Passed transient Changing after Pause, manual action, track change and reconnect.");
+
 foreach (string action in new[] { "normal", "changed", "call", "sleep", "ear", "reroute", "other", "closed", "new capture", "wrong session", "stopped early" })
 {
     var pair = new AapSession();

@@ -302,6 +302,13 @@ internal sealed partial class HciProxy
         else if (signal == AvdtpStart && accepted)
         {
             stream.State = Playback.Streaming;
+            // The reply confirms playback even if a new capture overtook it.
+            // In that case MicRestarted ran before there was a media watch to clear.
+            if (link.MicStreaming || link.MicReported)
+            {
+                stream.Mark(StereoStage.Interrupted);
+                return true;
+            }
             pending.Since = Environment.TickCount64;
             stream.Mark(StereoStage.Accepted);
             stream.AwaitingMedia = pending;
