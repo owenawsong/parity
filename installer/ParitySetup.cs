@@ -360,7 +360,7 @@ internal sealed class SetupChoices
     {
         get
         {
-            if (FirstInstall) return "Choose how Parity works with Bluetooth on this PC.";
+            if (FirstInstall) return "";
             if (!desktopInstalled && WPodsPresent) return "WPods already manages Bluetooth on this PC.";
             return CurrentInstallations;
         }
@@ -370,7 +370,9 @@ internal sealed class SetupChoices
     {
         get
         {
-            if (FirstInstall) return "Pair and play through Windows Bluetooth. You can add AirPods controls later.";
+            if (FirstInstall && Adapter != null && Adapter.State == AdapterCheck.Result.NoRadio)
+                return "Install now and pair through Windows when Bluetooth is available. You can add controls later.";
+            if (FirstInstall) return "Pair and play through Windows without changing Bluetooth. You can add controls later.";
             return DesktopDetails;
         }
     }
@@ -381,7 +383,7 @@ internal sealed class SetupChoices
         {
             if (WPodsPresent) return "To use Parity’s Bluetooth service, remove WPods in Installed apps first.";
             if (Adapter != null && Adapter.Missing) return "Live battery levels and listening modes need a supported Bluetooth adapter.";
-            if (FirstInstall) return "Add battery levels, listening modes and EQ. Setup needs administrator approval to install a Bluetooth service and signed USB/IP driver. Bluetooth may disconnect or require a restart.";
+            if (FirstInstall) return "Add battery levels, listening modes and EQ. The Bluetooth service and signed USB/IP driver need admin approval. Bluetooth may disconnect or require a restart. Keep a wired or built-in keyboard or mouse handy.";
             return ControlsDetails;
         }
     }
@@ -572,7 +574,7 @@ internal sealed class SetupWindow : Form
         FormatText(heading, 5);
         heading.Font = new Font("Segoe UI", 20, FontStyle.Bold);
         heading.ForeColor = SetupAppearance.Ink;
-        FormatText(currentInstallations, 20);
+        FormatText(currentInstallations, 10);
         desktop.Text = "Desktop app only";
         desktop.Width = contentWidth;
         desktop.Anchor = AnchorStyles.Left | AnchorStyles.Right;
@@ -586,7 +588,7 @@ internal sealed class SetupWindow : Form
         bluetooth.Margin = new Padding(0, 0, 0, Px(13));
         bluetooth.CheckedChanged += delegate { RefreshInstallButton(); };
         FormatText(adapter, 4);
-        FormatText(settings, 4);
+        FormatText(settings, 14);
         settings.LinkColor = settings.VisitedLinkColor = SetupAppearance.Contrast ? SystemColors.HotTrack : SetupAppearance.Accent;
         settings.ActiveLinkColor = SetupAppearance.Ink;
         settings.LinkBehavior = LinkBehavior.HoverUnderline;
@@ -607,10 +609,10 @@ internal sealed class SetupWindow : Form
         dependencies.Visible = prerequisites.Length > 0;
         layout.Controls.Add(heading);
         layout.Controls.Add(currentInstallations);
-        layout.Controls.Add(desktop);
-        layout.Controls.Add(bluetooth);
         layout.Controls.Add(adapter);
         layout.Controls.Add(settings);
+        layout.Controls.Add(desktop);
+        layout.Controls.Add(bluetooth);
         layout.Controls.Add(dependencies);
         layout.Controls.Add(status);
         var footer = new Panel { Dock = DockStyle.Bottom, Height = Px(79), Padding = new Padding(Px(26), Px(10), Px(26), Px(26)) };
@@ -661,7 +663,8 @@ internal sealed class SetupWindow : Form
         foreach (Control item in layout.Controls)
         {
             if (installed && item != heading && item != status) continue;
-            if ((item == adapter && !showAdapter) || (item == settings && !showSettings) ||
+            if ((item == currentInstallations && item.Text.Length == 0) ||
+                (item == adapter && !showAdapter) || (item == settings && !showSettings) ||
                 (item == dependencies && dependencies.Text.Length == 0) ||
                 (item == status && status.Text.Length == 0)) continue;
             height += (item.AutoSize ? item.GetPreferredSize(new Size(contentWidth, 0)).Height : item.Height)
@@ -677,31 +680,35 @@ internal sealed class SetupWindow : Form
         ClientSize = new Size(ClientSize.Width, Math.Min(limit, desired));
     }
 
-    private void RefreshBluetoothChoice()
+    private bool RefreshBluetoothChoice()
     {
-        if (busy || installed) return;
-        string previous = adapter.Text;
+        if (busy || installed) return false;
+        SetupChoices previous = choices;
         choices = detect();
         bool changed = bluetooth.Checked && (!choices.CanChooseControls ||
-            previous != (choices.Adapter == null ? "" : choices.Adapter.Detail));
+            previous == null || !AdapterCheck.SameCandidates(previous.Adapter, choices.Adapter));
         layout.SuspendLayout();
         heading.Text = choices.Heading;
         currentInstallations.Text = choices.Introduction;
+        currentInstallations.Visible = currentInstallations.Text.Length > 0;
         desktop.Describe(choices.DesktopDescription);
         bluetooth.Enabled = choices.CanChooseControls;
         if (changed || !choices.CanChooseControls) desktop.Checked = true;
         adapter.Visible = showAdapter = choices.Adapter != null;
         adapter.Text = choices.Adapter == null ? "" : choices.Adapter.Detail;
-        bool caution = choices.Adapter != null && choices.Adapter.State == AdapterCheck.Result.Caution;
+        bool caution = choices.Adapter != null && (choices.Adapter.State == AdapterCheck.Result.Caution ||
+            choices.Adapter.State == AdapterCheck.Result.Unavailable);
         adapter.ForeColor = caution ? SetupAppearance.Note : SetupAppearance.Secondary;
         settings.Text = choices.WPodsPresent ? "Open Installed apps" : "Check again";
         settings.Visible = showSettings = !choices.CanChooseControls || (choices.Adapter != null && choices.Adapter.State != AdapterCheck.Result.Present);
+        adapter.Margin = new Padding(0, 0, 0, Px(showSettings ? 4 : 14));
         bluetooth.Describe(choices.ControlsDescription);
         bluetooth.AccessibleDescription = (choices.ControlsDescription + " " + adapter.Text).Trim();
         if (changed) SetStatus("Bluetooth changed. Review your choice before continuing.", true);
         RefreshInstallButton();
         layout.ResumeLayout(true);
         FitContent();
+        return changed;
     }
 
     private void RefreshInstallButton()
@@ -734,15 +741,7 @@ internal sealed class SetupWindow : Form
             return;
         }
 
-        bool requested = bluetooth.Checked;
-        string previousAdapter = adapter.Text;
-        RefreshBluetoothChoice();
-        if (requested && (!bluetooth.Enabled || previousAdapter != adapter.Text))
-        {
-            desktop.Checked = true;
-            SetStatus("Bluetooth changed. Review your choice before continuing.", true);
-            return;
-        }
+        if (RefreshBluetoothChoice()) return;
         busy=true;
         next.Enabled=false;
         bool addControls = bluetooth.Checked && bluetooth.Enabled;

@@ -19,7 +19,7 @@ internal static class SetupLayout
         var empty = new BluetoothProvisioning.Installation(false, null, BluetoothProvisioning.ServiceState.Unknown);
         var old = new Version(0, 19, 7, 0);
         var running = new BluetoothProvisioning.Installation(true, old, BluetoothProvisioning.ServiceState.Running);
-        var available = AdapterCheck.Describe(new[] { @"USB\VID_8087&PID_0033" }, false, false);
+        var available = AdapterCheck.Describe(new[] { @"USB\VID_8087&PID_0033&REV_0001" }, false, false);
         var caution = AdapterCheck.Describe(new[] { @"USB\VID_2357&PID_0604&REV_0200" }, false, false);
         var absent = AdapterCheck.Describe(new string[0], false, false);
         Capture(folder, "fresh", new SetupChoices(Product, false, null, empty, false, available));
@@ -28,12 +28,37 @@ internal static class SetupLayout
         var unknownRevision = AdapterCheck.Describe(new[] { @"USB\VID_2357&PID_0604" }, false, false);
         Capture(folder, "revision", new SetupChoices(Product, false, null, empty, false, unknownRevision));
         Capture(folder, "absent", new SetupChoices(Product, false, null, empty, false, absent));
+        Capture(folder, "unidentified", new SetupChoices(Product, false, null, empty, false,
+            AdapterCheck.Describe(new string[0], false, true)));
+        Capture(folder, "multiple", new SetupChoices(Product, false, null, empty, false,
+            AdapterCheck.Describe(new[] { @"USB\VID_8087&PID_0033&REV_0001", @"USB\VID_2357&PID_0604&REV_0300" }, false, false)));
+        Capture(folder, "nonusb", new SetupChoices(Product, false, null, empty, false,
+            AdapterCheck.Describe(new string[0], true, false)));
         Capture(folder, "managed", new SetupChoices(Product, false, null, empty, true));
         Capture(folder, "unknown", new SetupChoices(Product, false, null,
             new BluetoothProvisioning.Installation(null, null, BluetoothProvisioning.ServiceState.Unknown), false));
         Capture(folder, "upgrade", new SetupChoices(Product, true, old, running, false));
-        Console.WriteLine("Setup passed eight layouts, including a missing adapter revision and upgrades.");
+        CheckRadioChange(empty, caution);
+        Console.WriteLine("Setup passed eleven layouts and reset the controls choice after a radio change.");
         return 0;
+    }
+
+    private static void CheckRadioChange(BluetoothProvisioning.Installation empty, AdapterCheck caution)
+    {
+        var current = caution;
+        using (var form = new SetupWindow(() => new SetupChoices(Product, false, null, empty, false, current)))
+        {
+            var panel = form.Controls.OfType<TableLayoutPanel>().Single();
+            var cards = panel.Controls.OfType<RadioButton>().ToArray();
+            var retry = (IButtonControl)panel.Controls.OfType<LinkLabel>().Single();
+            cards[1].Checked = true;
+            retry.PerformClick();
+            if (!cards[1].Checked) throw new InvalidOperationException("Unchanged radio reset selection.");
+            current = AdapterCheck.Describe(new[] { @"USB\VID_2357&PID_0604&REV_0200", @"USB\VID_8087&PID_0033" }, false, false);
+            retry.PerformClick();
+            if (!cards[0].Checked || cards[1].Checked)
+                throw new InvalidOperationException("Radio changed behind a warning without resetting consent.");
+        }
     }
 
     private static void Capture(string folder, string name, SetupChoices choice)
@@ -50,6 +75,13 @@ internal static class SetupLayout
             var panel = form.Controls.OfType<TableLayoutPanel>().Single();
             var cards = panel.Controls.OfType<RadioButton>().ToArray();
             var button = (Button)form.AcceptButton;
+            if (choice.Adapter != null)
+            {
+                var result = panel.Controls.OfType<Label>().Single(x => x.Text == choice.Adapter.Detail);
+                if (!result.Visible || result.Bottom >= cards[0].Top ||
+                    !cards[1].AccessibleDescription.Contains(result.Text))
+                    throw new InvalidOperationException(name + ": Missing or misplaced Bluetooth result.");
+            }
             if (cards.Length != 2 || !cards[0].Checked || cards[1].Enabled != choice.CanChooseControls ||
                 cards[0].Bottom >= cards[1].Top || cards[0].Width != cards[1].Width ||
                 panel.HorizontalScroll.Visible || (!panel.VerticalScroll.Visible &&
