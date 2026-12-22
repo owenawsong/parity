@@ -73,11 +73,16 @@ h1 span{color:#d5e2ff}
 .primary:hover span{transform:translateX(3px)}
 .plain:hover span{transform:translateY(3px)}
 .feature button:hover span{transform:translate(2px,-2px)}
-.experience{position:relative;min-width:0;scroll-margin:16px;display:flex;flex-direction:column;background:#345bfa;border-radius:25px;
+.experience{position:relative;min-width:0;scroll-margin-bottom:16px;display:flex;flex-direction:column;background:#345bfa;border-radius:25px;
   isolation:isolate;background:linear-gradient(125deg,#3b66ff 0%,#2b50f0 82%);box-shadow:inset 0 0 0 1px #ffffff10}
 .experience:focus{outline:none}
 .experience:focus-visible{outline:2px solid #aec4ff;outline-offset:5px}
 .stage{height:clamp(485px,min(52vw,calc(100svh - 169px)),698px);position:relative;display:grid;place-items:center;isolation:isolate}
+/* Leave room for the tab bar, optional return link and outer focus ring.
+   Stop shrinking on landscape phones so the app remains usable. */
+.experience{--demo-chrome:80px}
+.experience:has(>.demo-pair:not([hidden])){--demo-chrome:130px}
+.stage{max-height:max(clamp(456px,127vw,532px),calc(100svh - var(--demo-chrome)))}
 .sweep{position:absolute;inset:0;width:100%;height:100%;color:#0f35cb;opacity:.32;pointer-events:none;z-index:-1;border-radius:inherit;overflow:hidden}
 .screen{position:relative;overflow:hidden;box-shadow:0 25px 42px -20px #08196587,0 4px 15px #07196628;border-radius:12px;background:#0a0b0d;opacity:0;transition:opacity .24s}
 .screen.ready{opacity:1}
@@ -203,15 +208,16 @@ iframe{display:block;border:0;transform-origin:left top;color-scheme:dark;backgr
 #not-found{padding:16px;color:var(--soft)}
 #result{max-width:498px;padding-top:26px}
 #result h3{font-size:15px;letter-spacing:-.01em;font-weight:550;color:#c5cad4}
-#modes{display:grid;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:3px;margin:12px 0 14px;background:#1b1d23;padding:4px;border-radius:17px}
+#modes{display:grid;position:relative;isolation:isolate;grid-auto-columns:minmax(0,1fr);grid-auto-flow:column;gap:3px;margin:12px 0 14px;background:#1b1d23;padding:4px;border-radius:17px}
 #modes button{display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center;gap:6px;font-size:13px;font-weight:540;line-height:1.2;letter-spacing:-.01em;border-radius:13px;color:#c8cdd8;min-height:73px;padding:7px 3px;transition:color .18s,background-color .24s,transform .18s var(--ease)}
-#modes button:hover{background:#ffffff0a}
+#modes button:hover:not([aria-pressed=true]){background:#ffffff0a}
 #modes button:active{transform:scale(.965)}
-#modes button[aria-pressed=true]{background:#353942;color:white;box-shadow:0 1px 4px #0002,inset 0 1px #ffffff0b}
+#modes button[aria-pressed=true]{color:white}
+.mode-plate{position:absolute;grid-row:1 / span 1;inset:0;z-index:-1;pointer-events:none;background:#353942;border-radius:13px;box-shadow:0 1px 4px #0002,inset 0 1px #ffffff0b}
 #modes svg{width:23px;height:23px;fill:none;stroke:currentColor;stroke-linecap:round;stroke-width:1.45}
 #modes [data-panel] svg{width:22px;stroke-linejoin:round;stroke-width:1.8}
 #modes span{max-width:100%;text-wrap:balance}
-#modes:has(> :nth-child(4)){grid-template-columns:1.1fr .95fr 1.24fr .62fr}
+#modes:has(> button:nth-child(4)){grid-template-columns:1.1fr .95fr 1.24fr .62fr}
 @media(max-width:430px),(min-width:981px) and (max-width:1100px){
   #modes button{display:grid;grid-template-rows:23px 2.35em;align-content:center;gap:4px;justify-items:center}
 }
@@ -334,6 +340,7 @@ footer a{color:#c2c9d6}
   .primary,.plain{min-height:46px}
   .lead{font-size:16px;line-height:1.46;text-wrap:balance}
   .experience{width:100%;border-radius:18px}
+  .experience:has(>.demo-pair:not([hidden])){--demo-chrome:118px}
   .experience[data-layout=full] .stage{height:clamp(486px,157vw,716px)}
   .experience[data-layout=tray] .stage{height:clamp(425px,136vw,556px)}
   .screen{border-radius:8px}
@@ -399,7 +406,7 @@ footer a{color:#c2c9d6}
   #finishes button{width:37px;height:34px}
   #modes{gap:1px}
   #modes button{font-size:12px;padding-inline:1px;letter-spacing:-.022em}
-  #modes:has(> :nth-child(4)){grid-template-columns:1.2fr .93fr 1.22fr .56fr}
+  #modes:has(> button:nth-child(4)){grid-template-columns:1.2fr .93fr 1.22fr .56fr}
   .release-links{font-size:15px;gap:8px 12px}
   #check{padding-inline:13px}
 }
@@ -788,22 +795,41 @@ function mountFinder(media,initialPair,onTry,poseSeconds,grids) {
   find('#next').addEventListener('click',()=>step(1));
   let listening,destination='home';
   const preferences={
-    home:['Batteries','Check both earbuds and the case at a glance.'],
-    tray:['Quick controls','Pause or skip a song from the Windows tray.'],
-    micSetup:['Microphone','Choose which earbud to use for calls.'],
-    transparency:['Transparency','Hear what’s around you while your music plays.'],
-    adaptive:['Adaptive','Let AirPods adjust how much outside sound you hear.'],
-    noiseCancellation:['Noise Cancellation','Reduce background noise to focus on what’s playing.'],
-    off:['Off','Use the natural seal with noise control turned off.']
+    home:['Batteries','Check each earbud and the case.'],
+    tray:['Quick controls','Control music from the Windows tray.'],
+    micSetup:['Microphone','Pick which earbud handles calls.'],
+    transparency:['Transparency','Hear your surroundings as you listen.'],
+    adaptive:['Adaptive','Let AirPods filter noise as it changes.'],
+    noiseCancellation:['Noise Cancellation','Block out more background noise.'],
+    off:['Off','Listen without active noise control.']
   };
   const modeList=find('#modes'),info=find('#mode-info');
+  const plate=document.createElement('i');
+  plate.className='mode-plate';plate.setAttribute('aria-hidden','true');
+  let slide,caption;
   function setMode(key,plain){
+    const buttons=Array.from(modeList.querySelectorAll('button'));
+    const index=buttons.findIndex(b=>(b.dataset.choice||b.dataset.panel)===key);
+    if(index<0||buttons[index].getAttribute('aria-pressed')==='true')return;
+    const previous=plate.isConnected&&!reducedMotion.matches?plate.getBoundingClientRect():null;
+    slide?.cancel();caption?.cancel();
     destination=plain?key:'home';
     listening=plain?undefined:key;
-    for (const button of modeList.children){
-      button.setAttribute('aria-pressed',String((button.dataset.choice||button.dataset.panel)===key));
-    }
+    buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(i===index)));
+    // Use the actual grid cell, including the narrow Off slot. Only the
+    // transition needs measuring. After a resize CSS still owns the fit.
+    plate.style.gridColumn=(index+1)+' / span 1';
+    if(!plate.isConnected)modeList.append(plate);
     info.textContent=preferences[key][1];
+    if(!previous?.width)return;
+    const next=plate.getBoundingClientRect();
+    if(!next.width)return;
+    const dx=previous.x+previous.width/2-next.x-next.width/2;
+    slide=plate.animate([
+      {transform:'translateX('+dx+'px) scaleX('+previous.width/next.width+')'},
+      {transform:'none'}
+    ],{duration:235,easing:'cubic-bezier(.21,.72,.2,1)'});
+    caption=info.animate([{opacity:.55},{opacity:1}],{duration:155,easing:'ease-out'});
   }
   function renderModes(id){
     const plain=/^airpods[1-4]$/.test(id);
@@ -1235,6 +1261,14 @@ function markTab(){
   for(const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-pressed',String(mode===b.dataset.tab));
 }
 const post = msg=>frame.contentWindow.postMessage(msg,'*');
+function revealDemo(direct=false){
+  const demo=$('#experience');
+  if(!direct)demo.focus({preventScroll:true});
+  // Keep the tabs in view on a short or landscape screen. Center only
+  // when the preview, including the selected pair, fits completely.
+  demo.scrollIntoView({behavior:direct||reduced.matches?'instant':'smooth',
+    block:demo.offsetHeight<=innerHeight-16?'center':'start'});
+}
 function view(name,scroll=false,battery=false) {
   pendingBattery=battery;
   if(name==='pulse'&&trial.model!=='pro3')name='home';
@@ -1245,10 +1279,7 @@ function view(name,scroll=false,battery=false) {
     if(mode!=='tray')post({parityTour:true,go:name,battery});
     pendingBattery=false;
   }
-  if(scroll){
-    $('#experience').focus({preventScroll:true});
-    $('#experience').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'center'});
-  }
+  if(scroll)revealDemo();
 }
 window.addEventListener('message',event=>{
   if(!frame.isConnected || event.source!==frame.contentWindow || !event.data) return;
@@ -1312,7 +1343,9 @@ async function launch(requested,battery=false){
   deferredDemo?.disconnect();deferredDemo=null;
   markPair();
   pendingBattery=battery;
-  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');mode=innerWidth<=480?'tray':'home';trayHeight=traySize();markTab();size();
+  clearTimeout(readyTimer);demoReady=false;shell.classList.remove('ready');
+  // Reserve the requested layout before any offline clip load can yield.
+  mode=requested||(innerWidth<=480?'tray':'home');trayHeight=traySize();markTab();size();
   shell.inert=true;
   $('#loading').hidden=false;$('#loading').textContent='Opening the demo…';
   // A parser-created blank frame can restore its old history entry when
@@ -1338,10 +1371,9 @@ async function launch(requested,battery=false){
     frame.srcdoc=page.replace('<script>',()=>'<script>'+preload);
   }
   shell.replaceChildren(frame);size();
-  if(requested){mode=requested;markTab();size();}
-  else if(firstLaunch && sections.has(initial)){
+  if(!requested && firstLaunch && sections.has(initial)){
     mode=initial==='pulse'&&trial.model!=='pro3'?'home':initial;markTab();size();
-    if(location.hash==='#experience') $('#experience').scrollIntoView({behavior:'instant',block:'center'});
+    if(location.hash==='#experience')revealDemo(true);
   }
   firstLaunch=false;
   visiting=true;watchFirstPaint();
@@ -1350,8 +1382,7 @@ function startPair(pair,section='home',battery=false){
   if(!pair.fromPicker && trial.model===pair.model&&trial.finish===pair.finish){view(section,true,battery);return;}
   trial=pair;
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
-  launch(section,battery);$('#experience').focus({preventScroll:true});
-  $('#experience').scrollIntoView({behavior:reduced.matches?'instant':'smooth',block:'center'});
+  launch(section,battery);revealDemo();
 }
 $('#reset').addEventListener('click',()=>{
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
