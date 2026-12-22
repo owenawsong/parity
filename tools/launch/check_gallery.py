@@ -318,6 +318,10 @@ def animate_on_link(page,url,engine,out,force_frames=False):
 
 def frame_catalog(page,url):
     """Decode and draw every fallback sheet. No video decoder or metadata is available."""
+    # This follows the landscape, reduced-motion check on the same page.
+    # Start the playback sweep in the normal portrait configuration.
+    page.emulate_media(reduced_motion='no-preference')
+    page.set_viewport_size({'width':390,'height':844})
     page.add_init_script("HTMLMediaElement.prototype.canPlayType=()=>'';")
     page.goto(url+'?model=pro3#models')
     variants=[]
