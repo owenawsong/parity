@@ -7,7 +7,9 @@ NAME='Parity-0.33.1'
 SHA='97cb3c327a85ff5b4ebd8429921b4042ec2721255d15c477c4f8d2f4110dc9c5'
 SRC='ebdd470435d5fb79d3e36d5985a3475a0974bb0d27df429b90c6b173379c42a2'
 SIDECAR='1f642ead8533947abb1985b4f164fc4057bacd87a0fefe26c8d089d56abb3a25'
-TOUR='build.mjs capture.py film.html film.py frame.js index.html interactions.js package_site.py press.html press.py README.md score.py site.css site.js verify.py'.split()
+TOUR=('build.mjs capture.py film.html film.py frame.js index.html interactions.js package_site.py '
+      'press.html press.py README.md score.py site.css site.js verify.py gallery.js models.js '
+      'check_models.py encode_fallback.py check_gallery.py preview-motion.js').split()
 EXTRAS=['README.md','docs/help.md','docs/beta.md','docs/release-0.33.md','docs/media/overview-033.png','docs/media/tray-033.png']+['tools/launch/'+name for name in TOUR]
 def digest(file):
     with file.open('rb') as f:return hashlib.file_digest(f,'sha256').hexdigest()
@@ -72,7 +74,24 @@ def finalize(directory,dest):
     check_page(hosted);check_page((dest/'index.html').read_text(encoding='utf8'))
     art=set(re.findall(r'"\./art/([A-Za-z0-9_.-]+)"',hosted))
     need(len(art)>10,'Artwork index missing')
-    permitted={'social.png','ui.js','index.html','LICENSE','THIRD-PARTY-NOTICES.txt','.nojekyll','source/'+NAME+'-demo-source.zip'}|{'art/'+n for n in art}
+    media=json.loads(re.search(r'<script id="payload" type="application/json">(.*?)</script>',hosted,re.S)[1])['media']
+    need(len(media)==19*7+18,'Incomplete device motion library')
+    assets={p[:-len('-poster.webp')] for p in media if p.endswith('-poster.webp')}
+    need({p+'-success-grid.webp' for p in assets if not p.startswith('local-max')}==
+         {p for p in media if p.endswith('-success-grid.webp')},'Each earbud model needs its own connection clip')
+    need({p+'-open.webp' for p in assets if not p.startswith('local-max')}==
+         {p for p in media if p.endswith('-open.webp')},'Each earbud model needs its own reduced-motion pose')
+    need(len(assets)==19 and all({p+'-'+phase+ext for phase in ('intro','loop') for ext in ('.webm','.mp4','-grid.webp')}<=set(media)
+         for p in assets),'Each of the 19 devices and finishes needs an opening and a turn in both formats')
+    need(all(v=='./art/'+k for k,v in media.items()),'Gallery assets must use local paths')
+    preview=(web/'preview.html').read_text(encoding='utf-8')
+    script_revision=digest(web/'ui.js')[:16]
+    preview_revision=digest(web/'preview.html')[:16]
+    need('"page":"./preview.html"' in hosted and f'"revision":"{preview_revision}"' in hosted
+         and f'<script src="./ui.js?v={script_revision}"></script>' in preview
+         and "connect-src 'none'" in preview and 'allow-same-origin' not in hosted,'Check sandboxed desktop document')
+    need({'./art/'+name for name in art}>=set(re.findall(r'"(\./art/[^"]+)"',preview)),'Unlisted preview resources')
+    permitted={'social.png','ui.js','index.html','preview.html','LICENSE','THIRD-PARTY-NOTICES.txt','.nojekyll','source/'+NAME+'-demo-source.zip'}|{'art/'+n for n in art}
     actual={p.relative_to(web).as_posix() for p in web.rglob('*') if p.is_file()}
     need(actual==permitted,'Unexpected or missing site file: '+str(sorted(actual^permitted)[:4]))
     need((web/'social.png').stat().st_size<1000000,'Check social preview size')

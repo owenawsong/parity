@@ -1,5 +1,36 @@
 // Runs in an opaque, sandboxed frame, before the production UI enters.
+function recordSleeve(){
+  // An original printed sleeve for the simulated player. No music service,
+  // visitor media, third-party cover image or full desktop capture is needed.
+  const c=document.createElement('canvas'); c.width=c.height=144;
+  const g=c.getContext('2d'); if(!g)return null;
+  g.fillStyle='#a9cffe'; g.fillRect(0,0,144,144);
+  g.translate(90,81); g.rotate(-.29);
+  const disk=g.createConicGradient(.15,0,0);
+  for(const [offset,color] of [[0,'#101838'],[.16,'#314585'],[.26,'#121932'],[.42,'#050812'],[.65,'#29396c'],[.76,'#161e40'],[.9,'#050812'],[1,'#101838']])disk.addColorStop(offset,color);
+  function circle(r,color){g.fillStyle=color;g.beginPath();g.arc(0,0,r,0,2*Math.PI);g.fill();}
+  circle(73,disk);
+  g.strokeStyle='#b5d7ff55';g.lineWidth=.6;
+  for(let i=29;i<73;i+=2.6){g.beginPath();g.arc(0,0,i,0,2*Math.PI);g.stroke();}
+  circle(25,'#3959ff');circle(5,'#d5eaff');
+  g.setTransform(1,0,0,1,0,0);g.fillStyle='#21367a';g.fillRect(9,9,27,4);g.fillRect(9,16,15,2);
+  return c.toDataURL();
+}
+let cover=null;
+try{cover=recordSleeve();}catch{}
+
 (() => {
+  // The standalone file passes just the selected model's clips. Each
+  // document owns its URLs, which the browser releases on frame reset.
+  if (window.__motion) {
+    for (const [name, encoded] of Object.entries(window.__motion)) {
+      const bytes = atob(encoded);
+      const data = new Uint8Array(bytes.length);
+      for(let n=0;n<bytes.length;n++) data[n]=bytes.charCodeAt(n);
+      ART[name]=URL.createObjectURL(new Blob([data],{type:'video/webm'}));
+    }
+    delete window.__motion;
+  }
   const reply = payload => window.parent.postMessage({ parityTour: true, ...payload }, '*');
   const routes = ['home', 'audioMotion', 'micSetup', 'controls', 'pulse', 'windows'];
   const onlyPC = () => reply({ pcOnly: true });
@@ -25,7 +56,12 @@
     requestAnimationFrame(()=>{
       document.querySelector('[data-destination="'+d.go+'"]')?.click();
       // The app restores each section's previous scroll position on its render frame.
-      requestAnimationFrame(()=>document.querySelector('.wp-body')?.scrollTo({top:0,behavior:'instant'}));
+      requestAnimationFrame(()=>{
+        document.querySelector('.wp-body')?.scrollTo({top:0,behavior:'instant'});
+        if(d.go==='home' && d.battery===true){
+          document.querySelector('button.wp-battery[data-part="right"]')?.click();
+        }
+      });
     });
   });
   // Some actions change local UI state before posting to Windows. Intercept

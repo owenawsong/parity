@@ -7,11 +7,13 @@
 
 **AirPods controls in the Windows tray.** Check each battery, switch listening modes and control your music in one place. Open Sound to tune compatible AirPods, or pick a laptop mic for calls while your music stays on your earbuds.
 
-**[Try the interactive preview](https://owenawsong.github.io/parity/)** · [Volunteer for the Windows beta](docs/beta.md) · [Check my setup](#install) · [Get help](docs/help.md)
+**[Try the interactive preview](https://owenawsong.github.io/parity/)** · [Find your pair](https://owenawsong.github.io/parity/#models) · [Volunteer for the Windows beta](docs/beta.md) · [Get help](docs/help.md)
 
 Free and open source for **Windows 11 x64**. The interactive preview runs the 0.33 interface with sample data, without playing audio or accessing your devices. The [published Windows builds](https://github.com/owenawsong/parity/releases) are versioned separately. Check the tag before downloading.
 
 **Try it in a minute.** One earbud is at 78% and the other is at 64%. Can you set an alert for when both reach 80%? [Open Overview](https://owenawsong.github.io/parity/?demo=home#experience) · [Tell us how it went](https://github.com/owenawsong/parity/issues/new?template=demo_feedback.yml)
+
+**Already own a pair?** [Look up the A-number](https://owenawsong.github.io/parity/#models) printed on an earbud, drag to rotate the case, then try the controls for that model. Compare [AirPods Pro 1](https://owenawsong.github.io/parity/?model=pro1#models), [AirPods 4 with ANC](https://owenawsong.github.io/parity/?model=airpods4-anc#models) or [AirPods Max in green](https://owenawsong.github.io/parity/?model=max1&finish=green#models). The preview simulates each layout. Check [hardware compatibility](docs/bluetooth-compatibility.md) before installing.
 
 > **Before installing** · Setup is unsigned. Full controls need a compatible USB Bluetooth radio, administrator approval and the bundled service and [USB/IP driver](https://github.com/vadimgrn/usbip-win2/releases/tag/v.0.9.8.1). Bluetooth devices may briefly disconnect. [Check your adapter](https://owenawsong.github.io/parity/#models) or [read the setup guide](docs/bluetooth-compatibility.md).
 
