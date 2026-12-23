@@ -238,6 +238,84 @@ def gallery(page,url,output,format_test=False):
         modelToDemo=True,carriedListeningMode=True,rapidSwitching=True),indent=2)+'\n')
 
 
+def check_startup(page, url, engine, out, fault):
+    """Faults stay on the local server. No real device or public site is involved."""
+    page.set_viewport_size({'width': 578, 'height': 724})
+    page.emulate_media(reduced_motion='reduce')
+    requests = []
+    scripts = []
+    held = []
+    def inject(route):
+        path = urlparse(route.request.url).path
+        requests.append(path)
+        if path == '/ui.js':
+            scripts.append(route.request.url)
+        if fault == 'slow' and path == '/ui.js':
+            held.append(route)
+        elif path == '/preview.html' and (fault == 'down' or
+                (fault == 'document' and requests.count(path) == 1)):
+            route.fulfill(status=503, content_type='text/html', body='<title>Unavailable</title>')
+        elif path == '/ui.js' and fault == 'script' and requests.count('/preview.html') == 1:
+            route.abort()
+        else:
+            route.continue_()
+    page.route(re.compile(r'/(preview\.html|ui\.js)\?'), inject)
+    def open_pair(model, mode):
+        page.goto(url+'?model='+model+'#models')
+        page.locator('[data-choice="'+mode+'"]').click()
+        page.locator('#try-pair').click()
+    def confirm(name, mode):
+        expect(page.locator('#screen.ready')).to_have_css('opacity', '1', timeout=12000)
+        expect(page.locator('#loading')).to_be_hidden()
+        expect(page.locator('#demo-name')).to_have_text(name)
+        expect(page.locator('#demo')).to_have_count(1)
+        expect(page.frames[1].locator('input[name=nc][value="'+mode+'"]')).to_be_checked()
+        expect(page.locator('.demo-footer')).to_be_in_viewport(ratio=.99)
+        expect(page.locator('#demo-pair')).to_be_in_viewport(ratio=.99)
+    if fault in ('document', 'script'):
+        open_pair('max2&finish=orange', 'noiseCancellation')
+        confirm('AirPods Max 2 · Orange', 'noiseCancellation')
+        assert requests.count('/preview.html') == 2, requests
+        if fault == 'script':
+            assert len(scripts) == 2 and scripts[1].startswith(scripts[0]+'&retry='), scripts
+        print(engine, 'recovered once after failed', fault, 'with the same finish and mode', flush=True)
+        return
+
+    retry = page.locator('#retry-demo')
+    if fault == 'down':
+        open_pair('pro1', 'off')
+        expect(retry).to_be_visible(timeout=8000)
+        expect(page.locator('#load-status')).to_have_text('The preview couldn’t load.')
+        # The failed child document must stay out of the tab order. Only an
+        # explicit visitor action may make a third request.
+        assert page.locator('#screen').evaluate('s=>s.inert')
+        assert requests == ['/preview.html']*2, requests
+        before = page.locator('#experience').bounding_box()
+        page.screenshot(path=out/f'retry-{engine}.png')
+        fault = 'ok'
+        retry.press('Enter')
+        confirm('AirPods Pro 1', 'off')
+        after = page.locator('#experience').bounding_box()
+        assert abs(before['y']-after['y']) <= 1, (before, after)
+        assert requests.count('/preview.html') == 3, requests
+        print(engine, 'bounded retries, keyboard retry and stable position passed', flush=True)
+        return
+
+    assert fault == 'slow'
+    open_pair('pro2', 'transparency')
+    expect(retry).to_be_visible(timeout=16000)
+    expect(page.locator('#load-status')).to_have_text('Still opening Parity…')
+    assert requests.count('/preview.html') == 1 and len(held) == 1, requests
+    page.screenshot(path=out/f'slow-{engine}.png')
+    # Let the original slow request finish. No abandoned frame, duplicate app
+    # fetch or manual restart should be necessary, even past the old timeout.
+    fault = 'ok'
+    held.pop().continue_()
+    confirm('AirPods Pro 2', 'transparency')
+    assert requests.count('/preview.html') == requests.count('/ui.js') == 1, requests
+    print(engine, 'slow first load finished with one document and one script request', flush=True)
+
+
 def animate_on_link(page,url,engine,out,force_frames=False):
     """Check cold mobile links, real rendered movement and a complete picker-to-app visit."""
     if force_frames:
@@ -385,7 +463,7 @@ if __name__=='__main__':
     ap=argparse.ArgumentParser()
     ap.add_argument('preview',type=Path)
     ap.add_argument('evidence',type=Path)
-    ap.add_argument('--mode',choices=('all','shots','webm','mp4','links','frames'),default='all')
+    ap.add_argument('--mode',choices=('all','shots','webm','mp4','links','frames','startup'),default='all')
     ap.add_argument('--engine',choices=('edge','webkit','firefox'),default='edge')
     args=ap.parse_args()
     args.evidence.mkdir(parents=True,exist_ok=True)
@@ -396,12 +474,19 @@ if __name__=='__main__':
         browser=(pw.chromium.launch(channel='msedge',args=['--mute-audio','--disable-background-networking'])
                  if args.engine=='edge' else getattr(pw,args.engine).launch())
         try:
-            for kind in (['shots','webm','mp4','links','frames'] if args.mode=='all' else [args.mode]):
+            # A separate cold context for each fault keeps WebKit's memory
+            # cache from satisfying later requests before they can be tested.
+            kinds=['shots','webm','mp4','links','frames'] if args.mode=='all' else [args.mode]
+            if args.mode in ('all','startup'):
+                if args.mode=='startup':kinds=[]
+                kinds.extend('startup-'+f for f in ('document','script','down','slow'))
+            for kind in kinds:
                 ctx=browser.new_context(viewport={'width':1370,'height':850},has_touch=kind in ('links','frames'))
                 ctx.route('https://**/*',lambda r:r.abort())
                 tab=ctx.new_page()
                 tab.on('pageerror',lambda err:errors.append(str(err)[:200]))
                 if kind=='shots':shots(tab,base,args.evidence)
+                elif kind.startswith('startup-'):check_startup(tab,base,args.engine,args.evidence,kind[8:])
                 elif kind=='links':animate_on_link(tab,base,args.engine,args.evidence)
                 elif kind=='frames':
                     animate_on_link(tab,base,args.engine+'-frames',args.evidence,True)

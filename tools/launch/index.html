@@ -43,7 +43,11 @@
 <div class="screen" id="screen">
 <template id="demo-frame"><iframe id="demo" title="Interactive Parity desktop preview with sample data" sandbox="allow-scripts" allow="microphone 'none'; camera 'none'; display-capture 'none'; geolocation 'none'; autoplay 'none'"></iframe></template>
 </div>
-<div id="loading" role="status">Opening the demo…</div>
+<div id="loading">
+  <img id="loading-mark" width="54" height="54" alt="">
+  <p id="load-status" role="status" aria-live="polite">Opening Parity…</p>
+  <button id="retry-demo" type="button" hidden>Try again</button>
+</div>
 </div>
 <div class="demo-footer"><div class="tabs" role="group" aria-label="Choose a preview">
 <button data-tab="home" aria-pressed="true">Overview</button><button data-tab="tray" aria-pressed="false" aria-label="Quick controls"><span class="wide-label">Quick controls</span><span class="small-label">Tray</span></button><button data-tab="audioMotion" aria-pressed="false">Sound</button><button data-tab="micSetup" aria-pressed="false">Mic</button>
