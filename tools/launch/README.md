@@ -38,9 +38,13 @@ To check the mobile handoff in other browser engines and exercise the fallback w
 python -m playwright install firefox webkit
 python tools/launch/check_gallery.py $out $proof --engine webkit --mode links
 python tools/launch/check_gallery.py $out $proof --engine firefox --mode links
+python tools/launch/check_gallery.py $out $proof --engine webkit --mode startup
+python tools/launch/check_gallery.py $out $proof --engine firefox --mode startup
 python tools/launch/check_models.py $out --engine webkit --motion-only
 python tools/launch/check_models.py $out --frames --motion-only
 ```
+
+The startup tests interrupt a document or script download, keep the server unavailable through both attempts, and hold an otherwise valid script past the slow-load prompt. They check that the model, finish, listening mode and page position survive recovery. A slow response can finish on its own. A failed request gets one automatic retry while the demo is visible.
 
 The test uses an ephemeral loopback server, closes it on completion and intercepts GitHub requests with fixture data. It checks the main views, tray, EQ, mic switching, model artwork, adapter lookup, reduced motion and release handling. It cannot certify Bluetooth, audible playback or live GitHub availability.
 

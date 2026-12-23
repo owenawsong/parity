@@ -145,24 +145,45 @@ const paths = Object.fromEntries(Object.keys(art).map(name=>[name,'./art/'+name]
 // Use a separate immutable document and scope its permissions to its
 // own files before any resource loads. Never give it allow-same-origin.
 const policy = "default-src 'none'; style-src 'unsafe-inline'; frame-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none';";
+const revision = code => createHash('sha256').update(code).digest('hex').slice(0,16);
 const onlineHead = `<script>{
   const base = new URL('./',location.href).href;
   const policy = document.createElement('meta');
   policy.httpEquiv = 'Content-Security-Policy';
   policy.content = "${policy} script-src 'unsafe-inline' "+base+"ui.js; img-src data: blob: "+base+"art/; media-src data: blob: "+base+"art/";
   document.head.append(policy);
+  // Preload the UI in parallel with the rest of the document. WebKit can
+  // cache a failed script across frames. Use a new key only on recovery,
+  // for the same pinned local resource as the original request.
+  const repeat = new URLSearchParams(location.search).get('retry');
+  const ui = document.createElement('link');
+  ui.rel='preload';ui.as='script';ui.id='desktop-bundle';
+  ui.href='./ui.js?v=${revision(main)}'+(/^[0-9]{1,9}$/.test(repeat)?'&retry='+repeat:'');
+  document.head.append(ui);
+  // A network error page fires iframe.load too. Tell the owner that our
+  // real document started before waiting for the rest of the desktop.
+  if (parent !== window) {
+    parent.postMessage({parityTour:true,boot:true},'*');
+    window.addEventListener('error',event=>{
+      if(event.target?.localName==='script')parent.postMessage({parityTour:true,scriptFailed:true},'*');
+    },true);
+  }
   const pair = new URLSearchParams(location.hash.slice(1));
   window.__pair={model:pair.get('model'),finish:pair.get('finish'),listening:pair.get('listening'),frames:pair.get('frames')==='true'};
   window.__art=${JSON.stringify(paths)};
 }</script>`;
 const offlineHead = `<meta http-equiv="Content-Security-Policy" content="${policy} script-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:">`;
-const revision = code => createHash('sha256').update(code).digest('hex').slice(0,16);
+const loadDesktop = `<script>{
+  const script=document.createElement('script');
+  script.src=document.getElementById('desktop-bundle').href;
+  document.body.append(script);
+}</script>`;
 const child = hosted => '<!doctype html><html lang="en-US" data-theme="dark"><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">'+
   (hosted?onlineHead:offlineHead)+
   '<title>Interactive Parity preview</title><style>'+css+'</style></head><body><script>'+
   scriptText('const ART=window.__art; const previewLocales='+JSON.stringify({'en-US':en})+';\n'+
   'window.__grids='+JSON.stringify(grids)+';\n'+htmlPart('preview-motion.js')+'\n'+htmlPart('frame.js')+'\n'+customized)+'</script>'+
-  (hosted?'<script src="./ui.js?v='+revision(main)+'"></script>':'<script>'+scriptText(main)+'</script>')+'</body></html>';
+  (hosted?loadDesktop:'<script>'+scriptText(main)+'</script>')+'</body></html>';
 const preview=child(true);
 const site = (hosted) => htmlPart('index.html').replaceAll('%%LOGO%%',asData(path.join(root,'docs/media/parity-mark.png'),'image/png'))
   .replace('%%SOURCE%%', (hosted?'./':'./web/')+'source/Parity-0.33.1-demo-source.zip')

@@ -10,6 +10,8 @@ document.addEventListener('click',event=>{
 });
 const reduced = matchMedia('(prefers-reduced-motion: reduce)');
 const frameTemplate=$('#demo-frame').content.firstElementChild, stage=$('#stage'), shell=$('#screen');
+const loading=$('#loading'), loadStatus=$('#load-status'), retry=$('#retry-demo');
+$('#loading-mark').src=$('.wordmark img').src;
 let frame=frameTemplate.cloneNode(false);
 const query=new URLSearchParams(location.search);
 let trial=selectedPair(query.get('model'),query.get('finish'));
@@ -50,15 +52,32 @@ share.addEventListener('click',async()=>{
 });
 $('#share-close').addEventListener('click',()=>closeShare(true));
 manual.addEventListener('keydown',e=>{if(e.key==='Escape')closeShare(true);});
-// Browsers pause drawing an off-screen, sandboxed iframe. A direct link to setup
-// or a trip back from a document must not use up the demo's load timeout.
-let visibleStage=false,visiting=false;
+// Only a known failed request gets one automatic retry. Slow documents
+// and scripts keep loading even when a manual retry becomes available.
+// The frame is sandboxed, so use its own boot signal rather than inspecting it.
+let visibleStage=false,opening=null;
+function loadingMessage(message,canRetry=false){
+  loadStatus.textContent=message;
+  retry.hidden=!canRetry;
+  loading.toggleAttribute('data-busy',!canRetry);
+}
 function watchFirstPaint(){
   clearTimeout(readyTimer);
-  if(!visiting||demoReady||!visibleStage||document.hidden)return;
-  readyTimer=setTimeout(()=>{
-    if(!demoReady&&visibleStage&&!document.hidden)$('#loading').textContent='The demo didn’t load. Try the reset button or open this page in Edge.';
-  },9500);
+  const state=opening;
+  if(!state||demoReady||!visibleStage||document.hidden)return;
+  const after=(ms,fn)=>{readyTimer=setTimeout(()=>{
+    if(opening===state&&!demoReady&&visibleStage&&!document.hidden)fn();
+  },ms);};
+  if(state.failed){
+    if(state.retried)loadingMessage('The preview couldn’t load.',true);
+    else after(350,()=>launch(mode,pendingBattery,true));
+  }else if(state.loaded&&!state.boot){
+    // Let the postMessage queue drain before treating load-without-boot
+    // as a failed document. Ignore load events from discarded frames.
+    after(750,()=>{state.failed=true;watchFirstPaint();});
+  }else{
+    after(9500,()=>loadingMessage('Still opening Parity…',true));
+  }
 }
 new IntersectionObserver(entries=>{
   visibleStage=entries.at(-1).isIntersecting;
@@ -86,7 +105,9 @@ function size() {
   // Fit the completed UI once so taps and the painted edges agree.
   Object.assign(frame.style,{width:w+'px',height:h+'px',
     transform:scale===1?'none':'scale('+scale+')'});
-  Object.assign(shell.style,{width:Math.ceil(w*scale)+'px',height:Math.ceil(h*scale)+'px'});
+  const dimensions={width:Math.ceil(w*scale)+'px',height:Math.ceil(h*scale)+'px'};
+  Object.assign(shell.style,dimensions);
+  Object.assign(loading.style,dimensions);
 }
 new ResizeObserver(size).observe(stage);
 function markTab(){
@@ -118,14 +139,21 @@ window.addEventListener('message',event=>{
   if(!frame.isConnected || event.source!==frame.contentWindow || !event.data) return;
   const d=event.data;
   if(d.parityTour){
+    if(opening&&(d.boot||d.scriptFailed)){
+      if(d.boot)opening.boot=true;
+      if(d.scriptFailed)opening.failed=true;
+      watchFirstPaint();
+    }
     if(d.pcOnly) notice('This action needs the Windows app. The preview stays on this page.');
     if(d.ready){
       clearTimeout(readyTimer);
+      opening=null;
       if(!demoReady&&!performance.getEntriesByName('parity-demo-ready','mark').length)performance.mark('parity-demo-ready');
       demoReady=true;
       if(mode!=='home'||pendingBattery)view(mode,false,pendingBattery);
       else {markTab();size();}
-      $('#loading').hidden=true;shell.classList.add('ready');shell.inert=false;
+      if(document.activeElement===retry)$('#experience').focus({preventScroll:true});
+      loading.hidden=true;shell.classList.add('ready');shell.inert=false;
     }
     if(sections.has(d.active) && mode!=='tray'){mode=d.active;markTab();}
   }
@@ -171,8 +199,9 @@ function localMotion(artId){
     document.head.append(loader);
   });
 }
-async function launch(requested,battery=false){
+async function launch(requested,battery=false,retried=false,refetch=retried){
   const request=++loadId;
+  const state=opening={retried,boot:!hosted,loaded:false,failed:false};
   deferredDemo?.disconnect();deferredDemo=null;
   markPair();
   pendingBattery=battery;
@@ -180,7 +209,8 @@ async function launch(requested,battery=false){
   // Reserve the requested layout before any offline clip load can yield.
   mode=requested||(innerWidth<=480?'tray':'home');trayHeight=traySize();markTab();size();
   shell.inert=true;
-  $('#loading').hidden=false;$('#loading').textContent='Opening the demo…';
+  loading.hidden=false;
+  loadingMessage(retried?'Reopening Parity…':'Opening Parity…');
   // A parser-created blank frame can restore its old history entry when
   // returning from Credits in Edge. Mount one complete document per visit.
   frame=frameTemplate.cloneNode(false);
@@ -198,18 +228,22 @@ async function launch(requested,battery=false){
   if(hosted){
     // Just the whitelisted model, finish and mode. Fragments stay in the
     // browser and allow the preview document to be reused across models.
-    frame.src=page+'?v='+revision+'#'+new URLSearchParams(sample);
+    frame.src=page+'?v='+revision+(refetch?'&retry='+request:'')+'#'+new URLSearchParams(sample);
   }else{
     const preload=loadMotion+'window.__pair='+JSON.stringify(sample)+';window.__art='+JSON.stringify(art)+';';
     frame.srcdoc=page.replace('<script>',()=>'<script>'+preload);
   }
+  frame.addEventListener('load',()=>{
+    if(opening!==state)return;
+    state.loaded=true;watchFirstPaint();
+  },{once:true});
   shell.replaceChildren(frame);size();
   if(!requested && firstLaunch && sections.has(initial)){
     mode=initial==='pulse'&&trial.model!=='pro3'?'home':initial;markTab();size();
     if(location.hash==='#experience')revealDemo(true);
   }
   firstLaunch=false;
-  visiting=true;watchFirstPaint();
+  watchFirstPaint();
 }
 function startPair(pair,section='home',battery=false){
   if(!pair.fromPicker && trial.model===pair.model&&trial.finish===pair.finish){view(section,true,battery);return;}
@@ -217,11 +251,19 @@ function startPair(pair,section='home',battery=false){
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
   launch(section,battery);revealDemo();
 }
-$('#reset').addEventListener('click',()=>{
+function restart(){
+  const refresh=demoReady;
+  const demo=$('#experience'),bounds=demo.getBoundingClientRect();
+  const wasFitted=bounds.top>=-1&&bounds.bottom<=innerHeight+1;
   clearTimeout(popupTimer);closeShare();$('#toast').classList.remove('visible');
-  launch();
-  notice('Demo reset.');
-});
+  if(document.activeElement===retry)demo.focus({preventScroll:true});
+  if(refresh)launch();
+  else launch(mode,pendingBattery,false,true);
+  // Keep the whole panel in view after switching between tray and desktop.
+  if(wasFitted&&demo.getBoundingClientRect().bottom>innerHeight)revealDemo(true);
+}
+retry.addEventListener('click',restart);
+$('#reset').addEventListener('click',restart);
 function boot(){
   // Don't download a desktop app that isn't on screen when someone follows
   // a direct product or setup link. Reserve its space before native navigation.

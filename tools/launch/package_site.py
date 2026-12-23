@@ -88,7 +88,8 @@ def finalize(directory,dest):
     script_revision=digest(web/'ui.js')[:16]
     preview_revision=digest(web/'preview.html')[:16]
     need('"page":"./preview.html"' in hosted and f'"revision":"{preview_revision}"' in hosted
-         and f'<script src="./ui.js?v={script_revision}"></script>' in preview
+         and f"ui.href='./ui.js?v={script_revision}'" in preview
+         and "script.src=document.getElementById('desktop-bundle').href" in preview
          and "connect-src 'none'" in preview and 'allow-same-origin' not in hosted,'Check sandboxed desktop document')
     need({'./art/'+name for name in art}>=set(re.findall(r'"(\./art/[^"]+)"',preview)),'Unlisted preview resources')
     permitted={'social.png','ui.js','index.html','preview.html','LICENSE','THIRD-PARTY-NOTICES.txt','.nojekyll','source/'+NAME+'-demo-source.zip'}|{'art/'+n for n in art}
