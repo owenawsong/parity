@@ -38,7 +38,35 @@ def playing(page, art, ext='webm'):
     page.wait_for_function("t=>Math.abs(document.querySelector('#spin').currentTime-t)>.07",arg=a,timeout=4000)
 
 
+def check_case_spacing(page,url):
+    """Measure the widest Pro opening, including its transparent padding."""
+    page.goto(url+'?model=pro2#models')
+    for w in (320,375,430,625,626,765,980,981,1024,1120,1121,1280,1440,1920):
+        page.set_viewport_size({'width':w,'height':740})
+        gap=page.locator('#still').evaluate("""async image=>{
+          await image.decode();
+          const c=document.createElement('canvas');
+          c.width=image.naturalWidth;c.height=image.naturalHeight;
+          const ctx=c.getContext('2d');ctx.drawImage(image,0,0);
+          const pixels=ctx.getImageData(0,0,c.width,c.height).data;
+          let left=c.width,right=0;
+          for(let i=3;i<pixels.length;i+=4){
+            if(pixels[i]<32)continue;
+            const x=((i-3)/4)%c.width;
+            left=Math.min(left,x);right=Math.max(right,x+1);
+          }
+          const r=image.getBoundingClientRect(), k=Math.min(r.width/c.width,r.height/c.height);
+          const x=r.left+(r.width-k*c.width)/2;
+          if(right<=left||k<=0)throw new Error('Missing Pro 2 opening frame');
+          return Math.min(x+k*left-document.querySelector('#previous').getBoundingClientRect().right,
+                          document.querySelector('#next').getBoundingClientRect().left-x-k*right);
+        }""")
+        assert gap>=8,(w,gap)
+    print('Opening-frame button clearance passed at 14 widths',flush=True)
+
+
 def shots(page, url, directory):
+    check_case_spacing(page,url)
     for w,h in [(1440,910),(1366,768),(1080,840),(915,800),(768,880),(430,880),(390,844),(320,667)]:
         page.set_viewport_size({'width':w,'height':h})
         page.goto(url)
