@@ -143,7 +143,10 @@ iframe{display:block;border:0;transform-origin:left top;color-scheme:dark;backgr
   #turn-media:focus-visible{outline:none}
 }
 .product,.product>*{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;object-fit:contain;object-position:center}
-.product:not([data-art^=max]){transform:scale(1.1)}
+/* The Pro case starts wider than the open turn. Let it use the extra
+   height while keeping the same horizontal limit from lid lift to loop. */
+.product[data-art^=pro]{inset-block:-5%;height:110%}
+.product[data-art^=airpods]{transform:scale(1.1)}
 .product>*{opacity:0}
 .product[data-view=still] img,.product[data-view=intro] #opening,.product[data-view=loop] #spin{opacity:1}
 .product[data-view=frames] .turn-frames{opacity:1}
@@ -260,7 +263,7 @@ footer a{color:#c2c9d6}
   .compare{gap:0 44px}
   .figure{padding:14px}
   .turn{height:30vw}
-  #turn-media{inset:0 31px}
+  #turn-media{inset:0 39px}
   #finishes button{width:34px}
   .install{gap:6%}
   .wave{gap:3px}
@@ -286,7 +289,6 @@ footer a{color:#c2c9d6}
   .choose,.capabilities,.figure{grid-area:auto;align-self:start}
   .figure{width:100%;padding:17px 20px 20px}
   .turn{height:min(65vw,345px)}
-  #turn-media{inset:0 35px}
   #result{padding-top:6px}
   #result,#picker,.radio{max-width:none}
   #proof{max-width:64ch;min-height:0}
@@ -342,8 +344,7 @@ footer a{color:#c2c9d6}
   .figure{border-radius:18px;padding:12px;gap:3px}
   .figure-bar{padding-left:4px}
   .turn{height:min(63vw,310px)}
-  #turn-media{inset:0 32px}
-  .product:not([data-art^="max"]){transform:scale(1.11)}
+  #turn-media{inset:0 36px}
   #next,#previous,#motion{width:36px;height:36px}
   .viewer-footer{min-height:44px}
   #rotate-help{font-size:13px}
